@@ -1,59 +1,60 @@
 local Visuals = {
-    Connections = {},
-    Fullbright = false,
-    RemoveAtmosphere = false,
-    RemovePostEffects = false,
-    FreeCam = false,
-    FOV = 70,
-    OriginalLighting = nil,
-    OriginalFOV = nil,
-    OriginalCameraMinZoomDistance = nil,
-    OriginalCameraMaxZoomDistance = nil,
-    OriginalCameraMode = nil,
-    ZoomUnlock = false,
-    ZoomMaxDistance = 10000,
-    ZoomMinDistance = 0.5,
-    ZoomDistance = 12,
-    ZoomStep = 60,
-    OriginalZoomDistance = nil,
-    ZoomConnection = nil,
-    ZoomPropertyConnection1 = nil,
-    ZoomPropertyConnection2 = nil,
-    ZoomRenderConnection = nil,
-    ZoomActionBound = false,
-    FreeCamCharacter = nil,
-    FreeCamCharacterCFrame = nil,
-    FreeCamHumanoidBackup = nil,
-    AtmosphereBackup = {},
-    PostEffectsBackup = {},
-    FreeCamBackup = nil,
-    FreeCamPosition = nil,
-    FreeCamYaw = 0,
-    FreeCamPitch = 0,
-    FreeCamInputConnection = nil,
-    FreeCamInputBeganConnection = nil,
-    FreeCamInputEndedConnection = nil,
-    FreeCamRenderConnection = nil,
-    AtmosphereConnection = nil,
-    PostEffectConnection = nil,
-    Shared = nil,
-    Alive = false,
-    FreeCamRotating = false,
-    ObjectRadar = false,
-    ObjectRadarMode = "全部物件",
-    ObjectRadarMax = 80,
-    ObjectRadarDistance = 250,
-    ObjectRadarRefresh = 1.5,
-    ObjectRadarConnection = nil,
-    ObjectRadarFolder = nil,
-    ObjectRadarCache = {},
-    RealisticLighting = false,
-    RealisticLightingBackup = nil,
-    RealisticAtmosphere = nil,
-    RealisticColorCorrection = nil,
-    RealisticBloom = nil,
-    RealisticSunRays = nil,
-    RealisticDepthOfField = nil,
+	Connections = {},
+	Fullbright = false,
+	RemoveAtmosphere = false,
+	RemovePostEffects = false,
+	FreeCam = false,
+	FOV = 70,
+	OriginalLighting = nil,
+	OriginalFOV = nil,
+	OriginalCameraMinZoomDistance = nil,
+	OriginalCameraMaxZoomDistance = nil,
+	OriginalCameraMode = nil,
+	ZoomUnlock = false,
+	ZoomMaxDistance = 10000,
+	ZoomMinDistance = 0.5,
+	ZoomDistance = 12,
+	ZoomStep = 60,
+	OriginalZoomDistance = nil,
+	ZoomConnection = nil,
+	ZoomPropertyConnection1 = nil,
+	ZoomPropertyConnection2 = nil,
+	ZoomActionBound = false,
+	FreeCamCharacter = nil,
+	FreeCamCharacterCFrame = nil,
+	FreeCamHumanoidBackup = nil,
+	AtmosphereBackup = {},
+	PostEffectsBackup = {},
+	FreeCamBackup = nil,
+	FreeCamPosition = nil,
+	FreeCamYaw = 0,
+	FreeCamPitch = 0,
+	FreeCamInputConnection = nil,
+	FreeCamHeartbeatConnection = nil,
+	AtmosphereConnection = nil,
+	PostEffectConnection = nil,
+	AtmosphereToken = 0,
+	PostEffectToken = 0,
+	RadarToken = 0,
+	Shared = nil,
+	Alive = false,
+	FreeCamRotating = false,
+	UpdatingToggle = false,
+	ObjectRadar = false,
+	ObjectRadarMode = "全部物件",
+	ObjectRadarMax = 80,
+	ObjectRadarDistance = 250,
+	ObjectRadarRefresh = 1.5,
+	ObjectRadarThread = nil,
+	ObjectRadarFolder = nil,
+	ObjectRadarCache = {},
+	RealisticLighting = false,
+	RealisticAtmosphere = nil,
+	RealisticColorCorrection = nil,
+	RealisticBloom = nil,
+	RealisticSunRays = nil,
+	RealisticDepthOfField = nil,
+	Toggles = {}
 }
 
 local Players = game:GetService("Players")
@@ -67,2283 +68,1617 @@ local Workspace = game:GetService("Workspace")
 local Player = Players.LocalPlayer
 local Keys = {}
 
+local RADAR_SCAN_BATCH = 120
+local RADAR_MAX_DEPTH = 5
+local REALISTIC_PREFIX = "DeveloperV5_Realistic_"
+
 local function disconnect(connection)
-    if connection then
-        pcall(function()
-            connection:Disconnect()
-        end)
-    end
+	if connection then
+		pcall(function()
+			if connection.Connected then
+				connection:Disconnect()
+			end
+		end)
+	end
 end
 
 local function addConnection(self, connection)
-    if connection then
-        table.insert(self.Connections, connection)
-    end
-    return connection
+	if not self.Alive then
+		disconnect(connection)
+		return connection
+	end
+	if connection then
+		table.insert(self.Connections, connection)
+	end
+	return connection
+end
+
+local function isFinite(value)
+	return type(value) == "number" and value == value and math.abs(value) ~= math.huge
+end
+
+local function trim(value)
+	return (tostring(value or "")):gsub("^%s+", ""):gsub("%s+$", "")
+end
+
+local function syncToggle(self, key, state)
+	local toggle = self.Toggles[key]
+	if toggle and type(toggle.Set) == "function" then
+		self.UpdatingToggle = true
+		pcall(function()
+			toggle:Set(state)
+		end)
+		self.UpdatingToggle = false
+	end
 end
 
 local function getCamera()
-    return Workspace.CurrentCamera
+	return Workspace.CurrentCamera
 end
 
 local function getCharacter()
-    return Player.Character
+	return Player and Player.Character
 end
 
 local function getHumanoid()
-    local character = getCharacter()
-
-    if not character then
-        return nil
-    end
-
-    return character:FindFirstChildOfClass("Humanoid")
+	local character = getCharacter()
+	return character and character:FindFirstChildOfClass("Humanoid")
 end
 
 local function getRoot()
-    local character = getCharacter()
+	local character = getCharacter()
+	if not character then
+		return nil
+	end
+	return character:FindFirstChild("HumanoidRootPart") or character.PrimaryPart
+end
 
-    if not character then
-        return nil
-    end
-
-    return character:FindFirstChild("HumanoidRootPart")
+local function isRealisticInstance(item)
+	return item ~= nil and type(item.Name) == "string" and item.Name:sub(1, #REALISTIC_PREFIX) == REALISTIC_PREFIX
 end
 
 local function backupFOV(self)
-    if self.OriginalFOV ~= nil then
-        return
-    end
-
-    local camera = getCamera()
-
-    self.OriginalFOV = camera and camera.FieldOfView or 70
-    self.FOV = self.OriginalFOV
+	if self.OriginalFOV ~= nil then
+		return
+	end
+	local camera = getCamera()
+	self.OriginalFOV = camera and camera.FieldOfView or 70
+	self.FOV = self.OriginalFOV
 end
 
 local function backupLighting(self)
-    if self.OriginalLighting then
-        return
-    end
+	if self.OriginalLighting then
+		return
+	end
 
-    self.OriginalLighting = {
-        Brightness = Lighting.Brightness,
-        ClockTime = Lighting.ClockTime,
-        FogEnd = Lighting.FogEnd,
-        GlobalShadows = Lighting.GlobalShadows,
-        ExposureCompensation = Lighting.ExposureCompensation,
-        Ambient = Lighting.Ambient,
-        OutdoorAmbient = Lighting.OutdoorAmbient,
-        ColorShift_Top = Lighting.ColorShift_Top,
-        ColorShift_Bottom = Lighting.ColorShift_Bottom,
-        EnvironmentDiffuseScale = Lighting.EnvironmentDiffuseScale,
-        EnvironmentSpecularScale = Lighting.EnvironmentSpecularScale,
-        ShadowSoftness = Lighting.ShadowSoftness,
-    }
+	local lightingStyle = nil
+	pcall(function()
+		lightingStyle = Lighting.LightingStyle
+	end)
+
+	local prioritizeQuality = nil
+	pcall(function()
+		prioritizeQuality = Lighting.PrioritizeLightingQuality
+	end)
+
+	self.OriginalLighting = {
+		Brightness = Lighting.Brightness,
+		ClockTime = Lighting.ClockTime,
+		FogStart = Lighting.FogStart,
+		FogEnd = Lighting.FogEnd,
+		FogColor = Lighting.FogColor,
+		GlobalShadows = Lighting.GlobalShadows,
+		ExposureCompensation = Lighting.ExposureCompensation,
+		Ambient = Lighting.Ambient,
+		OutdoorAmbient = Lighting.OutdoorAmbient,
+		ColorShift_Top = Lighting.ColorShift_Top,
+		ColorShift_Bottom = Lighting.ColorShift_Bottom,
+		EnvironmentDiffuseScale = Lighting.EnvironmentDiffuseScale,
+		EnvironmentSpecularScale = Lighting.EnvironmentSpecularScale,
+		ShadowSoftness = Lighting.ShadowSoftness,
+		PrioritizeLightingQuality = prioritizeQuality,
+		LightingStyle = lightingStyle
+	}
 end
 
-local function setFullbright(self, enabled)
-    if enabled then
-        backupLighting(self)
+local function restoreOriginalLighting(self)
+	local original = self.OriginalLighting
+	if not original then
+		return
+	end
 
-        self.Fullbright = true
+	pcall(function()
+		Lighting.Brightness = original.Brightness
+		Lighting.ClockTime = original.ClockTime
+		Lighting.FogStart = original.FogStart
+		Lighting.FogEnd = original.FogEnd
+		Lighting.FogColor = original.FogColor
+		Lighting.GlobalShadows = original.GlobalShadows
+		Lighting.ExposureCompensation = original.ExposureCompensation
+		Lighting.Ambient = original.Ambient
+		Lighting.OutdoorAmbient = original.OutdoorAmbient
+		Lighting.ColorShift_Top = original.ColorShift_Top
+		Lighting.ColorShift_Bottom = original.ColorShift_Bottom
+		Lighting.EnvironmentDiffuseScale = original.EnvironmentDiffuseScale
+		Lighting.EnvironmentSpecularScale = original.EnvironmentSpecularScale
+		Lighting.ShadowSoftness = original.ShadowSoftness
+	end)
 
-        pcall(function()
-            Lighting.Brightness = 3
-            Lighting.ClockTime = 14
-            Lighting.FogEnd = 100000
-            Lighting.GlobalShadows = false
-            Lighting.ExposureCompensation = 0
-        end)
+	if original.PrioritizeLightingQuality ~= nil then
+		pcall(function()
+			Lighting.PrioritizeLightingQuality = original.PrioritizeLightingQuality
+		end)
+	end
 
-        return
-    end
+	if original.LightingStyle ~= nil then
+		pcall(function()
+			Lighting.LightingStyle = original.LightingStyle
+		end)
+	end
+end
 
-    self.Fullbright = false
+local function destroyRealisticEffect(self, field)
+	local effect = self[field]
+	if effect then
+		pcall(function()
+			effect:Destroy()
+		end)
+		self[field] = nil
+	end
+end
 
-    if self.RealisticLighting then
-        return
-    end
+local function clearRealisticEffects(self)
+	destroyRealisticEffect(self, "RealisticColorCorrection")
+	destroyRealisticEffect(self, "RealisticBloom")
+	destroyRealisticEffect(self, "RealisticSunRays")
+	destroyRealisticEffect(self, "RealisticDepthOfField")
+	destroyRealisticEffect(self, "RealisticAtmosphere")
+end
 
-    if self.OriginalLighting then
-        pcall(function()
-            Lighting.Brightness =
-                self.OriginalLighting.Brightness
+local function setFullbright(self, enabled, fromToggle)
+	enabled = enabled == true
+	if not fromToggle then
+		syncToggle(self, "Fullbright", enabled)
+	end
 
-            Lighting.ClockTime =
-                self.OriginalLighting.ClockTime
+	if enabled then
+		backupLighting(self)
 
-            Lighting.FogEnd =
-                self.OriginalLighting.FogEnd
+		if self.RealisticLighting then
+			self.RealisticLighting = false
+			clearRealisticEffects(self)
+			syncToggle(self, "RealisticLighting", false)
+		end
 
-            Lighting.GlobalShadows =
-                self.OriginalLighting.GlobalShadows
+		self.Fullbright = true
 
-            Lighting.ExposureCompensation =
-                self.OriginalLighting.ExposureCompensation
+		pcall(function()
+			Lighting.Brightness = 3
+			Lighting.ClockTime = 14
+			Lighting.FogStart = 100000
+			Lighting.FogEnd = 100000
+			Lighting.GlobalShadows = false
+			Lighting.ExposureCompensation = 0
+		end)
+		return
+	end
 
-            Lighting.Ambient =
-                self.OriginalLighting.Ambient
-
-            Lighting.OutdoorAmbient =
-                self.OriginalLighting.OutdoorAmbient
-
-            Lighting.ColorShift_Top =
-                self.OriginalLighting.ColorShift_Top
-
-            Lighting.ColorShift_Bottom =
-                self.OriginalLighting.ColorShift_Bottom
-
-            Lighting.EnvironmentDiffuseScale =
-                self.OriginalLighting.EnvironmentDiffuseScale
-
-            Lighting.EnvironmentSpecularScale =
-                self.OriginalLighting.EnvironmentSpecularScale
-
-            Lighting.ShadowSoftness =
-                self.OriginalLighting.ShadowSoftness
-        end)
-    end
+	self.Fullbright = false
+	if not self.RealisticLighting then
+		restoreOriginalLighting(self)
+	end
 end
 
 local function disableAtmosphereItem(self, item)
-    if not item or not item:IsA("Atmosphere") then
-        return
-    end
+	if not item or not item:IsA("Atmosphere") or isRealisticInstance(item) then
+		return
+	end
 
-    if self.AtmosphereBackup[item] == nil then
-        self.AtmosphereBackup[item] = item.Parent
-    end
+	if self.AtmosphereBackup[item] == nil then
+		self.AtmosphereBackup[item] = {
+			Density = item.Density,
+			Offset = item.Offset,
+			Haze = item.Haze,
+			Glare = item.Glare
+		}
+	end
 
-    pcall(function()
-        item.Parent = nil
-    end)
+	pcall(function()
+		item.Density = 0
+		item.Offset = 0
+		item.Haze = 0
+		item.Glare = 0
+	end)
 end
 
 local function restoreAtmosphere(self)
-    for item, originalParent in pairs(self.AtmosphereBackup) do
-        if item and originalParent then
-            pcall(function()
-                item.Parent = originalParent
-            end)
-        end
-    end
-
-    table.clear(self.AtmosphereBackup)
+	for item, state in pairs(self.AtmosphereBackup) do
+		if item and item.Parent and state then
+			pcall(function()
+				item.Density = state.Density
+				item.Offset = state.Offset
+				item.Haze = state.Haze
+				item.Glare = state.Glare
+			end)
+		end
+	end
+	table.clear(self.AtmosphereBackup)
 end
 
 local function stopAtmosphereWatcher(self)
-    disconnect(self.AtmosphereConnection)
-    self.AtmosphereConnection = nil
+	self.AtmosphereToken += 1
+	disconnect(self.AtmosphereConnection)
+	self.AtmosphereConnection = nil
 end
 
-local function setRemoveAtmosphere(self, enabled)
-    self.RemoveAtmosphere = enabled
-    stopAtmosphereWatcher(self)
+local function setRemoveAtmosphere(self, enabled, fromToggle)
+	enabled = enabled == true
+	self.RemoveAtmosphere = enabled
+	stopAtmosphereWatcher(self)
 
-    if not enabled then
-        restoreAtmosphere(self)
-        return
-    end
+	if not fromToggle then
+		syncToggle(self, "RemoveAtmosphere", enabled)
+	end
 
-    task.spawn(function()
-        local descendants = Lighting:GetDescendants()
+	if not enabled then
+		restoreAtmosphere(self)
+		return
+	end
 
-        for i = 1, #descendants do
-            if not self.Alive or not self.RemoveAtmosphere then
-                return
-            end
+	local token = self.AtmosphereToken
+	task.spawn(function()
+		local items = Lighting:GetChildren()
+		for i = 1, #items do
+			if not self.Alive or not self.RemoveAtmosphere or self.AtmosphereToken ~= token then
+				return
+			end
+			disableAtmosphereItem(self, items[i])
+		end
+	end)
 
-            disableAtmosphereItem(self, descendants[i])
-
-            if i % 100 == 0 then
-                task.wait()
-            end
-        end
-    end)
-
-    self.AtmosphereConnection =
-        Lighting.DescendantAdded:Connect(function(item)
-            if self.Alive and self.RemoveAtmosphere then
-                task.defer(function()
-                    if self.Alive and self.RemoveAtmosphere then
-                        disableAtmosphereItem(self, item)
-                    end
-                end)
-            end
-        end)
+	self.AtmosphereConnection = Lighting.ChildAdded:Connect(function(item)
+		if self.Alive and self.RemoveAtmosphere then
+			task.defer(function()
+				if self.Alive and self.RemoveAtmosphere and item and item.Parent then
+					disableAtmosphereItem(self, item)
+				end
+			end)
+		end
+	end)
 end
 
 local function isPostEffect(item)
-    return item:IsA("BloomEffect")
-        or item:IsA("BlurEffect")
-        or item:IsA("ColorCorrectionEffect")
-        or item:IsA("DepthOfFieldEffect")
-        or item:IsA("SunRaysEffect")
-        or item:IsA("ColorGradingEffect")
+	return item ~= nil and item:IsA("PostEffect")
 end
 
 local function disablePostEffectItem(self, item)
-    if not isPostEffect(item) then
-        return
-    end
+	if not isPostEffect(item) or isRealisticInstance(item) then
+		return
+	end
 
-    if self.PostEffectsBackup[item] == nil then
-        self.PostEffectsBackup[item] = item.Enabled
-    end
+	if self.PostEffectsBackup[item] == nil then
+		self.PostEffectsBackup[item] = item.Enabled
+	end
 
-    pcall(function()
-        item.Enabled = false
-    end)
+	pcall(function()
+		item.Enabled = false
+	end)
 end
 
 local function restorePostEffects(self)
-    for item, original in pairs(self.PostEffectsBackup) do
-        if item and item.Parent then
-            pcall(function()
-                item.Enabled = original
-            end)
-        end
-    end
-
-    table.clear(self.PostEffectsBackup)
+	for item, original in pairs(self.PostEffectsBackup) do
+		if item and item.Parent then
+			pcall(function()
+				item.Enabled = original
+			end)
+		end
+	end
+	table.clear(self.PostEffectsBackup)
 end
 
 local function stopPostEffectWatcher(self)
-    disconnect(self.PostEffectConnection)
-    self.PostEffectConnection = nil
+	self.PostEffectToken += 1
+	disconnect(self.PostEffectConnection)
+	self.PostEffectConnection = nil
 end
 
-local function setRemovePostEffects(self, enabled)
-    self.RemovePostEffects = enabled
-    stopPostEffectWatcher(self)
+local function setRemovePostEffects(self, enabled, fromToggle)
+	enabled = enabled == true
+	self.RemovePostEffects = enabled
+	stopPostEffectWatcher(self)
 
-    if not enabled then
-        restorePostEffects(self)
-        return
-    end
+	if not fromToggle then
+		syncToggle(self, "RemovePostEffects", enabled)
+	end
 
-    task.spawn(function()
-        local descendants = Lighting:GetDescendants()
+	if not enabled then
+		restorePostEffects(self)
+		return
+	end
 
-        for i = 1, #descendants do
-            if not self.Alive or not self.RemovePostEffects then
-                return
-            end
+	local token = self.PostEffectToken
+	task.spawn(function()
+		local items = Lighting:GetDescendants()
+		for i = 1, #items do
+			if not self.Alive or not self.RemovePostEffects or self.PostEffectToken ~= token then
+				return
+			end
+			disablePostEffectItem(self, items[i])
+			if i % 100 == 0 then
+				task.wait()
+			end
+		end
+	end)
 
-            disablePostEffectItem(self, descendants[i])
-
-            if i % 100 == 0 then
-                task.wait()
-            end
-        end
-    end)
-
-    self.PostEffectConnection =
-        Lighting.DescendantAdded:Connect(function(item)
-            if self.Alive and self.RemovePostEffects then
-                task.defer(function()
-                    if self.Alive and self.RemovePostEffects then
-                        disablePostEffectItem(self, item)
-                    end
-                end)
-            end
-        end)
+	self.PostEffectConnection = Lighting.DescendantAdded:Connect(function(item)
+		if self.Alive and self.RemovePostEffects then
+			task.defer(function()
+				if self.Alive and self.RemovePostEffects and item and item.Parent then
+					disablePostEffectItem(self, item)
+				end
+			end)
+		end
+	end)
 end
 
 local function backupZoom(self)
-    if self.OriginalCameraMinZoomDistance ~= nil then
-        return
-    end
+	if self.OriginalCameraMinZoomDistance ~= nil then
+		return
+	end
 
-    self.OriginalCameraMinZoomDistance =
-        Player.CameraMinZoomDistance
+	self.OriginalCameraMinZoomDistance = Player.CameraMinZoomDistance
+	self.OriginalCameraMaxZoomDistance = Player.CameraMaxZoomDistance
+	self.OriginalCameraMode = Player.CameraMode
 
-    self.OriginalCameraMaxZoomDistance =
-        Player.CameraMaxZoomDistance
+	local camera = getCamera()
+	local root = getRoot()
 
-    self.OriginalCameraMode =
-        Player.CameraMode
+	if camera and root then
+		self.ZoomDistance = math.clamp(
+			(camera.CFrame.Position - root.Position).Magnitude,
+			self.ZoomMinDistance,
+			self.ZoomMaxDistance
+		)
+	end
 
-    local camera = getCamera()
-    local root = getRoot()
-
-    if camera and root then
-        self.ZoomDistance =
-            math.clamp(
-                (camera.CFrame.Position - root.Position).Magnitude,
-                self.ZoomMinDistance,
-                self.ZoomMaxDistance
-            )
-    end
-
-    self.OriginalZoomDistance =
-        self.ZoomDistance
-end
-
-local function getMousePosition()
-    local position =
-        UserInputService:GetMouseLocation()
-
-    return position.X, position.Y
+	self.OriginalZoomDistance = self.ZoomDistance
 end
 
 local function isMouseOverGui()
-    local x, y = getMousePosition()
+	local playerGui = Player and Player:FindFirstChildOfClass("PlayerGui")
+	if not playerGui then
+		return false
+	end
 
-    local objects = {}
+	local pos = UserInputService:GetMouseLocation()
+	local inset = GuiService:GetGuiInset()
+	local ok, objects = pcall(function()
+		return playerGui:GetGuiObjectsAtPosition(pos.X - inset.X, pos.Y - inset.Y)
+	end)
 
-    pcall(function()
-        objects =
-            GuiService:GetGuiObjectsAtPosition(
-                x,
-                y
-            )
-    end)
+	if not ok or type(objects) ~= "table" then
+		return false
+	end
 
-    for _, object in ipairs(objects) do
-        if object
-            and object:IsA("GuiObject")
-            and object.Visible
-        then
-            return true
-        end
-    end
+	for _, object in ipairs(objects) do
+		if object and object:IsA("GuiObject") and object.Visible then
+			local gui = object:FindFirstAncestorOfClass("ScreenGui")
+			if not gui or gui.Enabled then
+				if object:IsA("ScrollingFrame") or object.Active or object.BackgroundTransparency < 1 then
+					return true
+				end
+			end
+		end
+	end
 
-    return false
+	return false
 end
 
 local function stopZoomWatcher(self)
-    disconnect(self.ZoomConnection)
-    disconnect(self.ZoomPropertyConnection1)
-    disconnect(self.ZoomPropertyConnection2)
-    disconnect(self.ZoomRenderConnection)
+	disconnect(self.ZoomConnection)
+	disconnect(self.ZoomPropertyConnection1)
+	disconnect(self.ZoomPropertyConnection2)
 
-    if self.ZoomActionBound then
-        pcall(function()
-            ContextActionService:UnbindAction(
-                "DeveloperV5ZoomWheel"
-            )
-        end)
+	if self.ZoomActionBound then
+		pcall(function()
+			ContextActionService:UnbindAction("DeveloperV5ZoomWheel")
+		end)
+		self.ZoomActionBound = false
+	end
 
-        self.ZoomActionBound = false
-    end
-
-    self.ZoomConnection = nil
-    self.ZoomPropertyConnection1 = nil
-    self.ZoomPropertyConnection2 = nil
-    self.ZoomRenderConnection = nil
-end
-
-local function setZoomDistance(self, distance)
-    self.ZoomDistance =
-        math.clamp(
-            distance,
-            self.ZoomMinDistance,
-            self.ZoomMaxDistance
-        )
-
-    pcall(function()
-        Player.CameraMinZoomDistance =
-            self.ZoomDistance
-
-        Player.CameraMaxZoomDistance =
-            self.ZoomDistance
-    end)
+	self.ZoomConnection = nil
+	self.ZoomPropertyConnection1 = nil
+	self.ZoomPropertyConnection2 = nil
 end
 
 local function enforceZoomLimit(self)
-    if not self.Alive or not self.ZoomUnlock then
-        return
-    end
+	if not self.Alive or not self.ZoomUnlock then
+		return
+	end
 
-    pcall(function()
-        Player.CameraMode =
-            Enum.CameraMode.Classic
-
-        Player.CameraMinZoomDistance =
-            self.ZoomDistance
-
-        Player.CameraMaxZoomDistance =
-            self.ZoomDistance
-    end)
+	pcall(function()
+		if Player.CameraMode ~= Enum.CameraMode.Classic then
+			Player.CameraMode = Enum.CameraMode.Classic
+		end
+		if math.abs(Player.CameraMinZoomDistance - self.ZoomDistance) > 0.01 then
+			Player.CameraMinZoomDistance = self.ZoomDistance
+		end
+		if math.abs(Player.CameraMaxZoomDistance - self.ZoomDistance) > 0.01 then
+			Player.CameraMaxZoomDistance = self.ZoomDistance
+		end
+	end)
 end
 
-local function zoomAction(self, actionName, inputState, inputObject)
-    if not self.Alive
-        or not self.ZoomUnlock
-    then
-        return Enum.ContextActionResult.Pass
-    end
-
-    if inputObject.UserInputType
-        ~= Enum.UserInputType.MouseWheel
-    then
-        return Enum.ContextActionResult.Pass
-    end
-
-    if inputState
-        ~= Enum.UserInputState.Change
-    then
-        return Enum.ContextActionResult.Sink
-    end
-
-    if isMouseOverGui() then
-        return Enum.ContextActionResult.Sink
-    end
-
-    local delta =
-        inputObject.Position.Z
-
-    if delta == 0 then
-        return Enum.ContextActionResult.Sink
-    end
-
-    local nextDistance =
-        self.ZoomDistance
-        - delta * self.ZoomStep
-
-    setZoomDistance(
-        self,
-        nextDistance
-    )
-
-    return Enum.ContextActionResult.Sink
+local function setZoomDistance(self, distance)
+	self.ZoomDistance = math.clamp(distance, self.ZoomMinDistance, self.ZoomMaxDistance)
+	enforceZoomLimit(self)
 end
 
-local function setZoomUnlock(self, enabled)
-    backupZoom(self)
-    stopZoomWatcher(self)
+local function zoomAction(self, _, inputState, inputObject)
+	if not self.Alive or not self.ZoomUnlock or self.FreeCam then
+		return Enum.ContextActionResult.Pass
+	end
 
-    self.ZoomUnlock =
-        enabled == true
+	if inputObject.UserInputType ~= Enum.UserInputType.MouseWheel then
+		return Enum.ContextActionResult.Pass
+	end
 
-    if not self.ZoomUnlock then
-        pcall(function()
-            Player.CameraMinZoomDistance =
-                self.OriginalCameraMinZoomDistance
+	if isMouseOverGui() then
+		return Enum.ContextActionResult.Pass
+	end
 
-            Player.CameraMaxZoomDistance =
-                self.OriginalCameraMaxZoomDistance
+	if inputState ~= Enum.UserInputState.Change then
+		return Enum.ContextActionResult.Sink
+	end
 
-            Player.CameraMode =
-                self.OriginalCameraMode
-                or Enum.CameraMode.Classic
-        end)
+	local delta = inputObject.Position.Z
+	if delta == 0 then
+		return Enum.ContextActionResult.Sink
+	end
 
-        return
-    end
+	setZoomDistance(self, self.ZoomDistance - delta * self.ZoomStep)
+	return Enum.ContextActionResult.Sink
+end
 
-    local camera = getCamera()
-    local root = getRoot()
+local function setZoomUnlock(self, enabled, fromToggle)
+	enabled = enabled == true
+	backupZoom(self)
+	stopZoomWatcher(self)
 
-    if camera and root then
-        self.ZoomDistance =
-            math.clamp(
-                (camera.CFrame.Position - root.Position).Magnitude,
-                self.ZoomMinDistance,
-                self.ZoomMaxDistance
-            )
-    end
+	self.ZoomUnlock = enabled
+	if not fromToggle then
+		syncToggle(self, "ZoomUnlock", enabled)
+	end
 
-    enforceZoomLimit(self)
+	if not self.ZoomUnlock then
+		pcall(function()
+			if self.OriginalCameraMinZoomDistance ~= nil then
+				Player.CameraMinZoomDistance = self.OriginalCameraMinZoomDistance
+			end
+			if self.OriginalCameraMaxZoomDistance ~= nil then
+				Player.CameraMaxZoomDistance = self.OriginalCameraMaxZoomDistance
+			end
+			Player.CameraMode = self.OriginalCameraMode or Enum.CameraMode.Classic
+		end)
+		return
+	end
 
-    ContextActionService:BindActionAtPriority(
-        "DeveloperV5ZoomWheel",
-        function(actionName, inputState, inputObject)
-            return zoomAction(
-                self,
-                actionName,
-                inputState,
-                inputObject
-            )
-        end,
-        false,
-        3000,
-        Enum.UserInputType.MouseWheel
-    )
+	local camera = getCamera()
+	local root = getRoot()
+	if camera and root then
+		self.ZoomDistance = math.clamp(
+			(camera.CFrame.Position - root.Position).Magnitude,
+			self.ZoomMinDistance,
+			self.ZoomMaxDistance
+		)
+	end
 
-    self.ZoomActionBound = true
+	enforceZoomLimit(self)
 
-    self.ZoomPropertyConnection1 =
-        Player:GetPropertyChangedSignal(
-            "CameraMinZoomDistance"
-        ):Connect(function()
-            if self.Alive and self.ZoomUnlock then
-                enforceZoomLimit(self)
-            end
-        end)
+	ContextActionService:BindActionAtPriority(
+		"DeveloperV5ZoomWheel",
+		function(actionName, inputState, inputObject)
+			return zoomAction(self, actionName, inputState, inputObject)
+		end,
+		false,
+		3000,
+		Enum.UserInputType.MouseWheel
+	)
+	self.ZoomActionBound = true
 
-    self.ZoomPropertyConnection2 =
-        Player:GetPropertyChangedSignal(
-            "CameraMaxZoomDistance"
-        ):Connect(function()
-            if self.Alive and self.ZoomUnlock then
-                enforceZoomLimit(self)
-            end
-        end)
+	self.ZoomPropertyConnection1 = Player:GetPropertyChangedSignal("CameraMinZoomDistance"):Connect(function()
+		if self.Alive and self.ZoomUnlock then
+			enforceZoomLimit(self)
+		end
+	end)
 
-    self.ZoomConnection =
-        RunService.Heartbeat:Connect(function()
-            if self.Alive and self.ZoomUnlock then
-                if math.abs(
-                    Player.CameraMinZoomDistance
-                    - self.ZoomDistance
-                ) > 0.01
-                    or math.abs(
-                        Player.CameraMaxZoomDistance
-                        - self.ZoomDistance
-                    ) > 0.01
-                then
-                    enforceZoomLimit(self)
-                end
-            end
-        end)
+	self.ZoomPropertyConnection2 = Player:GetPropertyChangedSignal("CameraMaxZoomDistance"):Connect(function()
+		if self.Alive and self.ZoomUnlock then
+			enforceZoomLimit(self)
+		end
+	end)
 
-    self.ZoomRenderConnection =
-        RunService:BindToRenderStep(
-            "DeveloperV5ZoomRender",
-            Enum.RenderPriority.Camera.Value + 1,
-            function()
-                if not self.Alive
-                    or not self.ZoomUnlock
-                then
-                    return
-                end
-
-                local currentCamera =
-                    getCamera()
-
-                if not currentCamera then
-                    return
-                end
-
-                if currentCamera.CameraType
-                    == Enum.CameraType.Scriptable
-                then
-                    return
-                end
-
-                local focus =
-                    currentCamera.Focus.Position
-
-                local cameraCFrame =
-                    currentCamera.CFrame
-
-                local lookVector =
-                    cameraCFrame.LookVector
-
-                local newPosition =
-                    focus
-                    - lookVector * self.ZoomDistance
-
-                currentCamera.CFrame =
-                    CFrame.lookAt(
-                        newPosition,
-                        newPosition + lookVector,
-                        cameraCFrame.UpVector
-                    )
-            end
-        )
+	local accumulator = 0
+	self.ZoomConnection = RunService.Heartbeat:Connect(function(dt)
+		if not self.Alive or not self.ZoomUnlock then
+			return
+		end
+		accumulator += dt
+		if accumulator < 0.15 then
+			return
+		end
+		accumulator = 0
+		enforceZoomLimit(self)
+	end)
 end
 
 local function stopFreeCamConnections(self)
-    disconnect(self.FreeCamInputConnection)
-    disconnect(self.FreeCamInputBeganConnection)
-    disconnect(self.FreeCamInputEndedConnection)
-    disconnect(self.FreeCamRenderConnection)
-
-    self.FreeCamInputConnection = nil
-    self.FreeCamInputBeganConnection = nil
-    self.FreeCamInputEndedConnection = nil
-    self.FreeCamRenderConnection = nil
+	disconnect(self.FreeCamInputConnection)
+	disconnect(self.FreeCamHeartbeatConnection)
+	self.FreeCamInputConnection = nil
+	self.FreeCamHeartbeatConnection = nil
 end
 
 local function rotationCFrame(self)
-    return CFrame.fromOrientation(
-        self.FreeCamPitch,
-        self.FreeCamYaw,
-        0
-    )
+	return CFrame.fromOrientation(self.FreeCamPitch, self.FreeCamYaw, 0)
 end
 
 local function restoreFreeCamCharacter(self)
-    local humanoid =
-        self.FreeCamHumanoidBackup
-        and self.FreeCamHumanoidBackup.Humanoid
+	local backup = self.FreeCamHumanoidBackup
+	local humanoid = backup and backup.Humanoid
 
-    local backup =
-        self.FreeCamHumanoidBackup
+	if humanoid and humanoid.Parent and backup then
+		pcall(function()
+			humanoid.WalkSpeed = backup.WalkSpeed
+			humanoid.JumpPower = backup.JumpPower
+			humanoid.JumpHeight = backup.JumpHeight
+			humanoid.UseJumpPower = backup.UseJumpPower
+			humanoid.AutoRotate = backup.AutoRotate
+		end)
+	end
 
-    if humanoid
-        and humanoid.Parent
-        and backup
-    then
-        pcall(function()
-            humanoid.WalkSpeed =
-                backup.WalkSpeed
-
-            humanoid.JumpPower =
-                backup.JumpPower
-
-            humanoid.JumpHeight =
-                backup.JumpHeight
-
-            humanoid.UseJumpPower =
-                backup.UseJumpPower
-
-            humanoid.AutoRotate =
-                backup.AutoRotate
-        end)
-    end
-
-    self.FreeCamHumanoidBackup = nil
-    self.FreeCamCharacter = nil
-    self.FreeCamCharacterCFrame = nil
+	self.FreeCamHumanoidBackup = nil
+	self.FreeCamCharacter = nil
+	self.FreeCamCharacterCFrame = nil
 end
 
 local function setMouseNormal()
-    pcall(function()
-        UserInputService.MouseBehavior =
-            Enum.MouseBehavior.Default
-
-        UserInputService.MouseIconEnabled =
-            true
-    end)
+	pcall(function()
+		UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+		UserInputService.MouseIconEnabled = true
+	end)
 end
 
 local function setMouseRotate()
-    pcall(function()
-        UserInputService.MouseBehavior =
-            Enum.MouseBehavior.LockCenter
-
-        UserInputService.MouseIconEnabled =
-            false
-    end)
+	pcall(function()
+		UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
+		UserInputService.MouseIconEnabled = false
+	end)
 end
 
-local function stopFreeCam(self, notifyShared)
-    self.FreeCam = false
-    self.FreeCamRotating = false
+local function stopFreeCam(self, notifyShared, syncUi)
+	local wasActive = self.FreeCam
+	self.FreeCam = false
+	self.FreeCamRotating = false
 
-    stopFreeCamConnections(self)
-    setMouseNormal()
+	stopFreeCamConnections(self)
+	setMouseNormal()
 
-    local camera = getCamera()
-    local backup = self.FreeCamBackup
+	local camera = getCamera()
+	local backup = self.FreeCamBackup
 
-    if camera then
-        if backup then
-            pcall(function()
-                camera.CFrame =
-                    backup.CFrame
+	if camera then
+		if backup then
+			pcall(function()
+				camera.CFrame = backup.CFrame
+				camera.FieldOfView = self.FOV or backup.FieldOfView
+				camera.CameraType = backup.CameraType
+				if backup.CameraSubject and backup.CameraSubject.Parent then
+					camera.CameraSubject = backup.CameraSubject
+				else
+					local humanoid = getHumanoid()
+					if humanoid then
+						camera.CameraSubject = humanoid
+					end
+				end
+			end)
+		else
+			pcall(function()
+				camera.CameraType = Enum.CameraType.Custom
+				local humanoid = getHumanoid()
+				if humanoid then
+					camera.CameraSubject = humanoid
+				end
+			end)
+		end
+	end
 
-                camera.FieldOfView =
-                    backup.FieldOfView
+	restoreFreeCamCharacter(self)
 
-                camera.CameraType =
-                    backup.CameraType
+	self.FreeCamBackup = nil
+	self.FreeCamPosition = nil
 
-                if backup.CameraSubject
-                    and backup.CameraSubject.Parent
-                then
-                    camera.CameraSubject =
-                        backup.CameraSubject
-                else
-                    local humanoid =
-                        getHumanoid()
+	if notifyShared and self.Shared then
+		self.Shared.FreeCamActive = false
+	end
 
-                    if humanoid then
-                        camera.CameraSubject =
-                            humanoid
-                    end
-                end
-            end)
-        else
-            pcall(function()
-                camera.CameraType =
-                    Enum.CameraType.Custom
-            end)
-
-            local humanoid =
-                getHumanoid()
-
-            if humanoid then
-                pcall(function()
-                    camera.CameraSubject =
-                        humanoid
-                end)
-            end
-        end
-    end
-
-    restoreFreeCamCharacter(self)
-
-    self.FreeCamBackup = nil
-    self.FreeCamPosition = nil
-
-    if notifyShared and self.Shared then
-        self.Shared.FreeCamActive = false
-    end
+	if syncUi and wasActive then
+		syncToggle(self, "FreeCam", false)
+	end
 end
 
-local function startFreeCam(self)
-    if self.Shared
-        and self.Shared.FlightActive
-        and self.Shared.StopFlight
-    then
-        pcall(self.Shared.StopFlight)
-    end
+local function startFreeCam(self, fromToggle)
+	if not self.Alive then
+		return
+	end
 
-    local camera = getCamera()
+	if self.Shared and self.Shared.FlightActive and type(self.Shared.StopFlight) == "function" then
+		pcall(self.Shared.StopFlight)
+	end
 
-    if not camera then
-        return
-    end
+	local camera = getCamera()
+	if not camera then
+		if not fromToggle then
+			syncToggle(self, "FreeCam", false)
+		end
+		return
+	end
 
-    stopFreeCam(self, false)
-    backupFOV(self)
+	stopFreeCam(self, false, false)
+	backupFOV(self)
 
-    self.FreeCam = true
-    self.FreeCamRotating = false
+	self.FreeCam = true
+	self.FreeCamRotating = false
 
-    if self.Shared then
-        self.Shared.FreeCamActive = true
-    end
+	if not fromToggle then
+		syncToggle(self, "FreeCam", true)
+	end
 
-    self.FreeCamBackup = {
-        CFrame = camera.CFrame,
-        FieldOfView = camera.FieldOfView,
-        CameraType = camera.CameraType,
-        CameraSubject = camera.CameraSubject,
-    }
+	if self.Shared then
+		self.Shared.FreeCamActive = true
+	end
 
-    local character = Player.Character
+	self.FreeCamBackup = {
+		CFrame = camera.CFrame,
+		FieldOfView = camera.FieldOfView,
+		CameraType = camera.CameraType,
+		CameraSubject = camera.CameraSubject
+	}
 
-    local humanoid =
-        character
-        and character:FindFirstChildOfClass(
-            "Humanoid"
-        )
+	local character = getCharacter()
+	local humanoid = getHumanoid()
+	local root = getRoot()
 
-    local root =
-        character
-        and character:FindFirstChild(
-            "HumanoidRootPart"
-        )
+	if humanoid and root and humanoid.Health > 0 then
+		self.FreeCamCharacter = character
+		self.FreeCamCharacterCFrame = root.CFrame
+		self.FreeCamHumanoidBackup = {
+			Humanoid = humanoid,
+			WalkSpeed = humanoid.WalkSpeed,
+			JumpPower = humanoid.JumpPower,
+			JumpHeight = humanoid.JumpHeight,
+			UseJumpPower = humanoid.UseJumpPower,
+			AutoRotate = humanoid.AutoRotate
+		}
 
-    if humanoid
-        and root
-        and humanoid.Health > 0
-    then
-        self.FreeCamCharacter =
-            character
+		pcall(function()
+			humanoid.WalkSpeed = 0
+			if humanoid.UseJumpPower then
+				humanoid.JumpPower = 0
+			else
+				humanoid.JumpHeight = 0
+			end
+			humanoid.AutoRotate = false
+			humanoid:Move(Vector3.zero, false)
+		end)
+	end
 
-        self.FreeCamCharacterCFrame =
-            root.CFrame
+	local rx, ry = camera.CFrame:ToOrientation()
+	self.FreeCamPitch = math.clamp(rx, math.rad(-89), math.rad(89))
+	self.FreeCamYaw = ry
+	self.FreeCamPosition = camera.CFrame.Position
 
-        self.FreeCamHumanoidBackup = {
-            Humanoid = humanoid,
-            WalkSpeed = humanoid.WalkSpeed,
-            JumpPower = humanoid.JumpPower,
-            JumpHeight = humanoid.JumpHeight,
-            UseJumpPower = humanoid.UseJumpPower,
-            AutoRotate = humanoid.AutoRotate,
-        }
+	pcall(function()
+		camera.CameraType = Enum.CameraType.Scriptable
+	end)
+	setMouseNormal()
 
-        humanoid.WalkSpeed = 0
+	self.FreeCamInputConnection = UserInputService.InputChanged:Connect(function(input)
+		if not self.Alive or not self.FreeCam or not self.FreeCamRotating then
+			return
+		end
+		if input.UserInputType == Enum.UserInputType.MouseMovement then
+			self.FreeCamYaw -= input.Delta.X * 0.0025
+			self.FreeCamPitch = math.clamp(
+				self.FreeCamPitch - input.Delta.Y * 0.0025,
+				math.rad(-89),
+				math.rad(89)
+			)
+		end
+	end)
 
-        if humanoid.UseJumpPower then
-            humanoid.JumpPower = 0
-        else
-            humanoid.JumpHeight = 0
-        end
+	self.FreeCamHeartbeatConnection = RunService.Heartbeat:Connect(function(dt)
+		if not self.Alive or not self.FreeCam then
+			return
+		end
 
-        humanoid.AutoRotate = false
-        humanoid:Move(Vector3.zero, false)
-    end
+		local currentCamera = getCamera()
+		if not currentCamera then
+			return
+		end
 
-    local rx, ry =
-        camera.CFrame:ToOrientation()
+		local clampedDt = math.min(dt or 0.016, 0.1)
 
-    self.FreeCamPitch =
-        math.clamp(
-            rx,
-            math.rad(-89),
-            math.rad(89)
-        )
+		local lockedCharacter = self.FreeCamCharacter
+		if lockedCharacter and lockedCharacter.Parent then
+			local lockedRoot = lockedCharacter:FindFirstChild("HumanoidRootPart") or lockedCharacter.PrimaryPart
+			local lockedHumanoid = lockedCharacter:FindFirstChildOfClass("Humanoid")
+			if lockedRoot and self.FreeCamCharacterCFrame then
+				pcall(function()
+					lockedRoot.CFrame = self.FreeCamCharacterCFrame
+					lockedRoot.AssemblyLinearVelocity = Vector3.zero
+					lockedRoot.AssemblyAngularVelocity = Vector3.zero
+				end)
+			end
+			if lockedHumanoid and lockedHumanoid.Health > 0 then
+				pcall(function()
+					lockedHumanoid:Move(Vector3.zero, false)
+				end)
+			end
+		end
 
-    self.FreeCamYaw = ry
-    self.FreeCamPosition =
-        camera.CFrame.Position
+		local rotation = rotationCFrame(self)
+		local forward = (Keys.W and 1 or 0) + (Keys.S and -1 or 0)
+		local side = (Keys.D and 1 or 0) + (Keys.A and -1 or 0)
+		local vertical = (Keys.Space and 1 or 0) - ((Keys.LeftControl or Keys.RightControl) and 1 or 0)
 
-    camera.CameraType =
-        Enum.CameraType.Scriptable
+		local move = rotation.LookVector * forward + rotation.RightVector * side + Vector3.yAxis * vertical
+		if move.Magnitude > 1 then
+			move = move.Unit
+		end
 
-    setMouseNormal()
+		local speed = (Keys.LeftShift or Keys.RightShift) and 180 or 70
+		self.FreeCamPosition += move * speed * clampedDt
 
-    self.FreeCamInputBeganConnection =
-        UserInputService.InputBegan:Connect(
-            function(input, processed)
-                if not self.Alive
-                    or not self.FreeCam
-                then
-                    return
-                end
+		pcall(function()
+			currentCamera.CFrame = CFrame.new(self.FreeCamPosition) * rotation
+			currentCamera.CameraType = Enum.CameraType.Scriptable
+		end)
 
-                if input.UserInputType ==
-                    Enum.UserInputType.MouseButton2
-                then
-                    self.FreeCamRotating = true
-                    setMouseRotate()
-                    return
-                end
-
-                if processed then
-                    return
-                end
-
-                if input.UserInputType ==
-                    Enum.UserInputType.Keyboard
-                then
-                    Keys[input.KeyCode.Name] =
-                        true
-                end
-            end
-        )
-
-    self.FreeCamInputEndedConnection =
-        UserInputService.InputEnded:Connect(
-            function(input)
-                if input.UserInputType ==
-                    Enum.UserInputType.MouseButton2
-                then
-                    self.FreeCamRotating = false
-                    setMouseNormal()
-                    return
-                end
-
-                if input.UserInputType ==
-                    Enum.UserInputType.Keyboard
-                then
-                    Keys[input.KeyCode.Name] =
-                        false
-                end
-            end
-        )
-
-    self.FreeCamInputConnection =
-        UserInputService.InputChanged:Connect(
-            function(input)
-                if not self.Alive
-                    or not self.FreeCam
-                    or not self.FreeCamRotating
-                then
-                    return
-                end
-
-                if input.UserInputType ==
-                    Enum.UserInputType.MouseMovement
-                then
-                    self.FreeCamYaw -=
-                        input.Delta.X * 0.0025
-
-                    self.FreeCamPitch =
-                        math.clamp(
-                            self.FreeCamPitch
-                                - input.Delta.Y * 0.0025,
-                            math.rad(-89),
-                            math.rad(89)
-                        )
-                end
-            end
-        )
-
-    self.FreeCamRenderConnection =
-        RunService.RenderStepped:Connect(
-            function(dt)
-                if not self.Alive
-                    or not self.FreeCam
-                then
-                    return
-                end
-
-                local currentCamera =
-                    getCamera()
-
-                if not currentCamera then
-                    return
-                end
-
-                local lockedCharacter =
-                    self.FreeCamCharacter
-
-                local lockedRoot =
-                    lockedCharacter
-                    and lockedCharacter:FindFirstChild(
-                        "HumanoidRootPart"
-                    )
-
-                local lockedHumanoid =
-                    lockedCharacter
-                    and lockedCharacter:FindFirstChildOfClass(
-                        "Humanoid"
-                    )
-
-                if lockedRoot
-                    and self.FreeCamCharacterCFrame
-                then
-                    pcall(function()
-                        lockedRoot.CFrame =
-                            self.FreeCamCharacterCFrame
-
-                        lockedRoot.AssemblyLinearVelocity =
-                            Vector3.zero
-
-                        lockedRoot.AssemblyAngularVelocity =
-                            Vector3.zero
-                    end)
-
-                    if lockedHumanoid
-                        and lockedHumanoid.Health > 0
-                    then
-                        lockedHumanoid:Move(
-                            Vector3.zero,
-                            false
-                        )
-                    end
-                end
-
-                local rotation =
-                    rotationCFrame(self)
-
-                local forward =
-                    (Keys.W and 1 or 0)
-                    + (Keys.S and -1 or 0)
-
-                local side =
-                    (Keys.D and 1 or 0)
-                    + (Keys.A and -1 or 0)
-
-                local vertical =
-                    Keys.Space and 1 or 0
-
-                if Keys.LeftControl
-                    or Keys.RightControl
-                then
-                    vertical -= 1
-                end
-
-                local move =
-                    rotation.LookVector * forward
-                    + rotation.RightVector * side
-                    + Vector3.yAxis * vertical
-
-                if move.Magnitude > 1 then
-                    move = move.Unit
-                end
-
-                local speed =
-                    (Keys.LeftShift
-                        or Keys.RightShift)
-                    and 180
-                    or 70
-
-                self.FreeCamPosition +=
-                    move * speed * dt
-
-                currentCamera.CFrame =
-                    CFrame.new(
-                        self.FreeCamPosition
-                    ) * rotation
-
-                currentCamera.CameraType =
-                    Enum.CameraType.Scriptable
-
-                if self.FreeCamRotating then
-                    if UserInputService.MouseBehavior
-                        ~= Enum.MouseBehavior.LockCenter
-                    then
-                        setMouseRotate()
-                    end
-                else
-                    if UserInputService.MouseBehavior
-                        ~= Enum.MouseBehavior.Default
-                    then
-                        setMouseNormal()
-                    end
-                end
-            end
-        )
+		if self.FreeCamRotating then
+			if UserInputService.MouseBehavior ~= Enum.MouseBehavior.LockCenter then
+				setMouseRotate()
+			end
+		else
+			if UserInputService.MouseBehavior ~= Enum.MouseBehavior.Default then
+				setMouseNormal()
+			end
+		end
+	end)
 end
 
 local function objectRadarClassMatch(self, object)
-    if self.ObjectRadarMode == "全部物件" then
-        return true
-    end
-
-    if self.ObjectRadarMode == "模型" then
-        return object:IsA("Model")
-    end
-
-    if self.ObjectRadarMode == "零件" then
-        return object:IsA("BasePart")
-    end
-
-    if self.ObjectRadarMode == "NPC" then
-        return object:IsA("Model")
-            and object:FindFirstChildOfClass(
-                "Humanoid"
-            ) ~= nil
-            and not Players:GetPlayerFromCharacter(
-                object
-            )
-    end
-
-    if self.ObjectRadarMode == "工具" then
-        return object:IsA("Tool")
-    end
-
-    if self.ObjectRadarMode == "互動物件" then
-        return object:IsA("ProximityPrompt")
-            or object:IsA("ClickDetector")
-    end
-
-    return true
+	local mode = self.ObjectRadarMode
+	if mode == "全部物件" then
+		return object:IsA("BasePart") or object:IsA("Model") or object:IsA("Tool") or object:IsA("ProximityPrompt") or object:IsA("ClickDetector")
+	elseif mode == "模型" then
+		return object:IsA("Model")
+	elseif mode == "零件" then
+		return object:IsA("BasePart")
+	elseif mode == "NPC" then
+		return object:IsA("Model")
+			and object:FindFirstChildOfClass("Humanoid") ~= nil
+			and Players:GetPlayerFromCharacter(object) == nil
+	elseif mode == "工具" then
+		return object:IsA("Tool")
+	elseif mode == "互動物件" then
+		return object:IsA("ProximityPrompt") or object:IsA("ClickDetector")
+	end
+	return false
 end
 
 local function clearObjectRadar(self)
-    if self.ObjectRadarFolder then
-        pcall(function()
-            self.ObjectRadarFolder:Destroy()
-        end)
-    end
-
-    self.ObjectRadarFolder = nil
-    table.clear(self.ObjectRadarCache)
+	if self.ObjectRadarFolder then
+		pcall(function()
+			self.ObjectRadarFolder:Destroy()
+		end)
+	end
+	self.ObjectRadarFolder = nil
+	table.clear(self.ObjectRadarCache)
 end
 
 local function getObjectPosition(object)
-    if object:IsA("BasePart") then
-        return object.Position
-    end
+	if object:IsA("BasePart") then
+		return object.Position
+	end
 
-    if object:IsA("Model") then
-        local primary =
-            object.PrimaryPart
+	if object:IsA("Model") then
+		local primary = object.PrimaryPart
+		if primary then
+			return primary.Position
+		end
+		local root = object:FindFirstChild("HumanoidRootPart")
+		if root and root:IsA("BasePart") then
+			return root.Position
+		end
+		local ok, pivot = pcall(function()
+			return object:GetPivot()
+		end)
+		if ok and pivot then
+			return pivot.Position
+		end
+	end
 
-        if primary then
-            return primary.Position
-        end
+	local parent = object.Parent
+	if parent and parent:IsA("BasePart") then
+		return parent.Position
+	end
+	if parent and parent:IsA("Model") then
+		local root = parent:FindFirstChild("HumanoidRootPart") or parent.PrimaryPart
+		if root and root:IsA("BasePart") then
+			return root.Position
+		end
+	end
 
-        local root =
-            object:FindFirstChild(
-                "HumanoidRootPart"
-            )
-
-        if root
-            and root:IsA("BasePart")
-        then
-            return root.Position
-        end
-
-        local success, pivot =
-            pcall(function()
-                return object:GetPivot()
-            end)
-
-        if success and pivot then
-            return pivot.Position
-        end
-    end
-
-    local parent =
-        object.Parent
-
-    if parent
-        and parent:IsA("BasePart")
-    then
-        return parent.Position
-    end
-
-    if parent
-        and parent:IsA("Model")
-    then
-        local root =
-            parent:FindFirstChild(
-                "HumanoidRootPart"
-            )
-            or parent.PrimaryPart
-
-        if root
-            and root:IsA("BasePart")
-        then
-            return root.Position
-        end
-    end
-
-    return nil
+	return nil
 end
 
-local function buildObjectRadar(self)
-    if not self.ObjectRadar
-        or not self.Alive
-    then
-        return
-    end
+local function destroyMarkerList(list)
+	if not list then
+		return
+	end
+	for i = 1, #list do
+		local item = list[i]
+		local marker = item and item.Marker
+		if marker and marker.Parent then
+			pcall(function()
+				marker:Destroy()
+			end)
+		end
+	end
+end
 
-    local root = getRoot()
+local function buildObjectRadar(self, expectedToken)
+	if not self.ObjectRadar or not self.Alive or self.RadarToken ~= expectedToken then
+		return
+	end
 
-    if not root then
-        return
-    end
+	local root = getRoot()
+	local character = getCharacter()
+	if not root then
+		return
+	end
 
-    if not self.ObjectRadarFolder then
-        self.ObjectRadarFolder =
-            Instance.new("Folder")
+	if not self.ObjectRadarFolder or not self.ObjectRadarFolder.Parent then
+		local folder = Instance.new("Folder")
+		folder.Name = "DeveloperV5_ObjectRadar"
+		folder.Parent = Workspace
+		self.ObjectRadarFolder = folder
+	end
 
-        self.ObjectRadarFolder.Name =
-            "DeveloperV5_ObjectRadar"
+	local newMarkers = {}
+	local queue = {}
+	local head = 1
+	local tail = 0
+	local processed = 0
+	local found = 0
 
-        self.ObjectRadarFolder.Parent =
-            Workspace
-    end
+	for _, child in ipairs(Workspace:GetChildren()) do
+		if child ~= self.ObjectRadarFolder and child ~= Workspace.Terrain and child ~= Workspace.CurrentCamera and child ~= character then
+			tail += 1
+			queue[tail] = { node = child, depth = 1 }
+		end
+	end
 
-    local oldMarkers =
-        self.ObjectRadarCache
+	while head <= tail and found < self.ObjectRadarMax do
+		if not self.Alive or not self.ObjectRadar or self.RadarToken ~= expectedToken then
+			destroyMarkerList(newMarkers)
+			return
+		end
 
-    self.ObjectRadarCache = {}
+		local entry = queue[head]
+		queue[head] = nil
+		head += 1
 
-    local descendants =
-        Workspace:GetDescendants()
+		local object = entry.node
+		local depth = entry.depth
 
-    local found = 0
+		if object and object.Parent and object ~= self.ObjectRadarFolder and object ~= character then
+			if objectRadarClassMatch(self, object) then
+				local position = getObjectPosition(object)
+				if position and (position - root.Position).Magnitude <= self.ObjectRadarDistance then
+					local ok, marker = pcall(function()
+						local part = Instance.new("Part")
+						part.Name = "雷達標記"
+						part.Shape = Enum.PartType.Ball
+						part.Size = Vector3.new(0.35, 0.35, 0.35)
+						part.Position = position
+						part.Anchored = true
+						part.CanCollide = false
+						part.CanTouch = false
+						part.CanQuery = false
+						part.CastShadow = false
+						part.Material = Enum.Material.Neon
+						part.Parent = self.ObjectRadarFolder
+						return part
+					end)
+					if ok and marker then
+						found += 1
+						newMarkers[found] = {
+							Object = object,
+							Marker = marker
+						}
+					end
+				end
+			end
 
-    for i = 1, #descendants do
-        if not self.Alive
-            or not self.ObjectRadar
-        then
-            return
-        end
+			if depth < RADAR_MAX_DEPTH and found < self.ObjectRadarMax then
+				local children = object:GetChildren()
+				for i = 1, #children do
+					local child = children[i]
+					if child ~= self.ObjectRadarFolder and child ~= character and child ~= Workspace.Terrain and child ~= Workspace.CurrentCamera then
+						tail += 1
+						queue[tail] = { node = child, depth = depth + 1 }
+					end
+				end
+			end
+		end
 
-        if found >= self.ObjectRadarMax then
-            break
-        end
+		processed += 1
+		if processed >= RADAR_SCAN_BATCH then
+			processed = 0
+			task.wait()
+		end
+	end
 
-        local object =
-            descendants[i]
+	if not self.Alive or not self.ObjectRadar or self.RadarToken ~= expectedToken then
+		destroyMarkerList(newMarkers)
+		return
+	end
 
-        if object ~= self.ObjectRadarFolder
-            and not object:IsDescendantOf(
-                self.ObjectRadarFolder
-            )
-            and object ~= getCharacter()
-        then
-            if objectRadarClassMatch(
-                self,
-                object
-            ) then
-                local position =
-                    getObjectPosition(object)
-
-                if position then
-                    local distance =
-                        (
-                            position
-                            - root.Position
-                        ).Magnitude
-
-                    if distance <=
-                        self.ObjectRadarDistance
-                    then
-                        local marker =
-                            Instance.new("Part")
-
-                        marker.Name =
-                            "雷達標記"
-
-                        marker.Shape =
-                            Enum.PartType.Ball
-
-                        marker.Size =
-                            Vector3.new(
-                                0.35,
-                                0.35,
-                                0.35
-                            )
-
-                        marker.Position =
-                            position
-
-                        marker.Anchored = true
-                        marker.CanCollide = false
-                        marker.CanTouch = false
-                        marker.CanQuery = false
-                        marker.CastShadow = false
-                        marker.Material =
-                            Enum.Material.Neon
-
-                        marker.Parent =
-                            self.ObjectRadarFolder
-
-                        self.ObjectRadarCache[
-                            #self.ObjectRadarCache + 1
-                        ] = {
-                            Object = object,
-                            Marker = marker
-                        }
-
-                        found += 1
-                    end
-                end
-            end
-        end
-
-        if i % 100 == 0 then
-            task.wait()
-        end
-    end
-
-    for _, item in ipairs(oldMarkers) do
-        local marker =
-            item
-            and item.Marker
-
-        if marker and marker.Parent then
-            pcall(function()
-                marker:Destroy()
-            end)
-        end
-    end
+	local oldMarkers = self.ObjectRadarCache
+	self.ObjectRadarCache = newMarkers
+	destroyMarkerList(oldMarkers)
 end
 
 local function stopObjectRadar(self)
-    if self.ObjectRadarConnection then
-        pcall(function()
-            task.cancel(
-                self.ObjectRadarConnection
-            )
-        end)
-    end
-
-    self.ObjectRadarConnection = nil
-
-    clearObjectRadar(self)
+	self.RadarToken += 1
+	if self.ObjectRadarThread and self.ObjectRadarThread ~= coroutine.running() then
+		pcall(task.cancel, self.ObjectRadarThread)
+	end
+	self.ObjectRadarThread = nil
+	clearObjectRadar(self)
 end
 
 local function startObjectRadar(self)
-    stopObjectRadar(self)
+	stopObjectRadar(self)
+	if not self.ObjectRadar or not self.Alive then
+		return
+	end
 
-    if not self.ObjectRadar then
-        return
-    end
-
-    self.ObjectRadarConnection =
-        task.spawn(function()
-            while self.Alive
-                and self.ObjectRadar
-            do
-                buildObjectRadar(self)
-
-                task.wait(
-                    self.ObjectRadarRefresh
-                )
-            end
-        end)
+	local token = self.RadarToken
+	self.ObjectRadarThread = task.spawn(function()
+		while self.Alive and self.ObjectRadar and self.RadarToken == token do
+			buildObjectRadar(self, token)
+			local waited = 0
+			while waited < self.ObjectRadarRefresh do
+				if not self.Alive or not self.ObjectRadar or self.RadarToken ~= token then
+					return
+				end
+				waited += task.wait(0.25)
+			end
+		end
+	end)
 end
 
-local function setObjectRadar(self, enabled)
-    self.ObjectRadar =
-        enabled == true
+local function setObjectRadar(self, enabled, fromToggle)
+	self.ObjectRadar = enabled == true
+	if not fromToggle then
+		syncToggle(self, "ObjectRadar", self.ObjectRadar)
+	end
 
-    if self.ObjectRadar then
-        startObjectRadar(self)
-    else
-        stopObjectRadar(self)
-    end
+	if self.ObjectRadar then
+		startObjectRadar(self)
+	else
+		stopObjectRadar(self)
+	end
 end
 
-local function backupRealisticLighting(self)
-    if self.RealisticLightingBackup then
-        return
-    end
+local function createRealisticEffect(self, className, field)
+	if self[field] and self[field].Parent then
+		return self[field]
+	end
 
-    self.RealisticLightingBackup = {
-        Brightness = Lighting.Brightness,
-        ExposureCompensation =
-            Lighting.ExposureCompensation,
-        ClockTime = Lighting.ClockTime,
-        GlobalShadows = Lighting.GlobalShadows,
-        Ambient = Lighting.Ambient,
-        OutdoorAmbient = Lighting.OutdoorAmbient,
-        ColorShift_Top =
-            Lighting.ColorShift_Top,
-        ColorShift_Bottom =
-            Lighting.ColorShift_Bottom,
-        EnvironmentDiffuseScale =
-            Lighting.EnvironmentDiffuseScale,
-        EnvironmentSpecularScale =
-            Lighting.EnvironmentSpecularScale,
-        ShadowSoftness =
-            Lighting.ShadowSoftness,
-        FogEnd = Lighting.FogEnd,
-        PrioritizeLightingQuality =
-            Lighting.PrioritizeLightingQuality,
-    }
-end
-
-local function createRealisticEffect(
-    self,
-    className,
-    field
-)
-    if self[field]
-        and self[field].Parent
-    then
-        return self[field]
-    end
-
-    local effect =
-        Instance.new(className)
-
-    effect.Name =
-        "DeveloperV5_Realistic_" ..
-        className
-
-    effect.Parent =
-        Lighting
-
-    self[field] = effect
-
-    return effect
+	local effect = Instance.new(className)
+	effect.Name = REALISTIC_PREFIX .. className
+	effect.Parent = Lighting
+	self[field] = effect
+	return effect
 end
 
 local function configureRealisticLighting(self)
-    if not self.RealisticLighting then
-        return
-    end
+	if not self.RealisticLighting then
+		return
+	end
 
-    backupRealisticLighting(self)
+	backupLighting(self)
 
-    pcall(function()
-        Lighting.Brightness = 2
-        Lighting.ExposureCompensation = 0.05
-        Lighting.GlobalShadows = true
-        Lighting.EnvironmentDiffuseScale = 1
-        Lighting.EnvironmentSpecularScale = 1
-        Lighting.ShadowSoftness = 0.15
-        Lighting.FogEnd = 100000
-        Lighting.PrioritizeLightingQuality = true
-    end)
+	pcall(function()
+		Lighting.Brightness = 2
+		Lighting.ExposureCompensation = 0.05
+		Lighting.GlobalShadows = true
+		Lighting.EnvironmentDiffuseScale = 1
+		Lighting.EnvironmentSpecularScale = 1
+		Lighting.ShadowSoftness = 0.15
+		Lighting.FogEnd = 100000
+		Lighting.Ambient = Color3.fromRGB(38, 42, 46)
+		Lighting.OutdoorAmbient = Color3.fromRGB(70, 74, 78)
+		Lighting.ColorShift_Top = Color3.fromRGB(255, 250, 240)
+		Lighting.ColorShift_Bottom = Color3.fromRGB(205, 215, 225)
+	end)
 
-    pcall(function()
-        Lighting.Ambient =
-            Color3.fromRGB(
-                38,
-                42,
-                46
-            )
+	pcall(function()
+		Lighting.PrioritizeLightingQuality = true
+	end)
 
-        Lighting.OutdoorAmbient =
-            Color3.fromRGB(
-                70,
-                74,
-                78
-            )
+	pcall(function()
+		Lighting.LightingStyle = Enum.LightingStyle.Realistic
+	end)
 
-        Lighting.ColorShift_Top =
-            Color3.fromRGB(
-                255,
-                250,
-                240
-            )
+	destroyRealisticEffect(self, "RealisticAtmosphere")
 
-        Lighting.ColorShift_Bottom =
-            Color3.fromRGB(
-                205,
-                215,
-                225
-            )
-    end)
+	local atmosphere = Instance.new("Atmosphere")
+	atmosphere.Name = REALISTIC_PREFIX .. "Atmosphere"
+	atmosphere.Density = 0.12
+	atmosphere.Offset = 0.05
+	atmosphere.Haze = 0.28
+	atmosphere.Glare = 0.12
+	atmosphere.Color = Color3.fromRGB(205, 218, 235)
+	atmosphere.Decay = Color3.fromRGB(120, 125, 135)
+	atmosphere.Parent = Lighting
+	self.RealisticAtmosphere = atmosphere
 
-    pcall(function()
-        Lighting.LightingStyle =
-            Enum.LightingStyle.Realistic
-    end)
+	local colorCorrection = createRealisticEffect(self, "ColorCorrectionEffect", "RealisticColorCorrection")
+	colorCorrection.Brightness = 0.015
+	colorCorrection.Contrast = 0.08
+	colorCorrection.Saturation = 0.04
+	colorCorrection.TintColor = Color3.fromRGB(255, 250, 245)
+	colorCorrection.Enabled = true
 
-    if self.RealisticAtmosphere
-        and self.RealisticAtmosphere.Parent
-    then
-        self.RealisticAtmosphere:Destroy()
-    end
+	local bloom = createRealisticEffect(self, "BloomEffect", "RealisticBloom")
+	bloom.Intensity = 0.22
+	bloom.Size = 20
+	bloom.Threshold = 0.9
+	bloom.Enabled = true
 
-    local atmosphere =
-        Instance.new("Atmosphere")
+	local sunRays = createRealisticEffect(self, "SunRaysEffect", "RealisticSunRays")
+	sunRays.Intensity = 0.08
+	sunRays.Spread = 0.55
+	sunRays.Enabled = true
 
-    atmosphere.Name =
-        "DeveloperV5_Realistic_Atmosphere"
-
-    atmosphere.Density = 0.12
-    atmosphere.Offset = 0.05
-    atmosphere.Haze = 0.28
-    atmosphere.Glare = 0.12
-    atmosphere.Color =
-        Color3.fromRGB(
-            205,
-            218,
-            235
-        )
-
-    atmosphere.Decay =
-        Color3.fromRGB(
-            120,
-            125,
-            135
-        )
-
-    atmosphere.Parent =
-        Lighting
-
-    self.RealisticAtmosphere =
-        atmosphere
-
-    local colorCorrection =
-        createRealisticEffect(
-            self,
-            "ColorCorrectionEffect",
-            "RealisticColorCorrection"
-        )
-
-    colorCorrection.Brightness = 0.015
-    colorCorrection.Contrast = 0.08
-    colorCorrection.Saturation = 0.04
-    colorCorrection.TintColor =
-        Color3.fromRGB(
-            255,
-            250,
-            245
-        )
-
-    colorCorrection.Enabled = true
-
-    local bloom =
-        createRealisticEffect(
-            self,
-            "BloomEffect",
-            "RealisticBloom"
-        )
-
-    bloom.Intensity = 0.22
-    bloom.Size = 20
-    bloom.Threshold = 0.9
-    bloom.Enabled = true
-
-    local sunRays =
-        createRealisticEffect(
-            self,
-            "SunRaysEffect",
-            "RealisticSunRays"
-        )
-
-    sunRays.Intensity = 0.08
-    sunRays.Spread = 0.55
-    sunRays.Enabled = true
-
-    local depth =
-        createRealisticEffect(
-            self,
-            "DepthOfFieldEffect",
-            "RealisticDepthOfField"
-        )
-
-    depth.FocusDistance = 55
-    depth.InFocusRadius = 45
-    depth.NearIntensity = 0
-    depth.FarIntensity = 0.08
-    depth.Enabled = true
-
-    task.spawn(function()
-        local descendants =
-            Workspace:GetDescendants()
-
-        for i = 1, #descendants do
-            if not self.Alive
-                or not self.RealisticLighting
-            then
-                return
-            end
-
-            local object =
-                descendants[i]
-
-            if object:IsA("BasePart") then
-                pcall(function()
-                    object.CastShadow = true
-                end)
-            end
-
-            if i % 250 == 0 then
-                task.wait()
-            end
-        end
-    end)
+	local depth = createRealisticEffect(self, "DepthOfFieldEffect", "RealisticDepthOfField")
+	depth.FocusDistance = 55
+	depth.InFocusRadius = 45
+	depth.NearIntensity = 0
+	depth.FarIntensity = 0.08
+	depth.Enabled = true
 end
 
-local function destroyRealisticEffect(
-    self,
-    field
-)
-    local effect =
-        self[field]
+local function setRealisticLighting(self, enabled, fromToggle)
+	self.RealisticLighting = enabled == true
+	if not fromToggle then
+		syncToggle(self, "RealisticLighting", self.RealisticLighting)
+	end
 
-    if effect then
-        pcall(function()
-            effect:Destroy()
-        end)
+	if self.RealisticLighting then
+		if self.Fullbright then
+			self.Fullbright = false
+			syncToggle(self, "Fullbright", false)
+		end
 
-        self[field] = nil
-    end
+		if self.RemoveAtmosphere then
+			setRemoveAtmosphere(self, false, false)
+		end
+
+		if self.RemovePostEffects then
+			setRemovePostEffects(self, false, false)
+		end
+
+		configureRealisticLighting(self)
+	else
+		clearRealisticEffects(self)
+		if not self.Fullbright then
+			restoreOriginalLighting(self)
+		end
+	end
 end
 
-local function restoreRealisticLighting(self)
-    destroyRealisticEffect(
-        self,
-        "RealisticColorCorrection"
-    )
+local function createObjectRadarControls(self, tab)
+	tab:CreateSection("物件雷達")
 
-    destroyRealisticEffect(
-        self,
-        "RealisticBloom"
-    )
+	self.Toggles.ObjectRadar = tab:CreateToggle({
+		Name = "場景物件雷達",
+		CurrentValue = false,
+		Flag = "DeveloperV5ObjectRadar",
+		Callback = function(value)
+			if self.UpdatingToggle then
+				return
+			end
+			setObjectRadar(self, value, true)
+		end
+	})
 
-    destroyRealisticEffect(
-        self,
-        "RealisticSunRays"
-    )
+	tab:CreateDropdown({
+		Name = "偵測類型",
+		Options = {
+			"全部物件",
+			"模型",
+			"零件",
+			"NPC",
+			"工具",
+			"互動物件"
+		},
+		CurrentOption = { "全部物件" },
+		MultipleOptions = false,
+		Flag = "DeveloperV5ObjectRadarType",
+		Callback = function(options)
+			local selected = type(options) == "table" and options[1] or options
+			self.ObjectRadarMode = selected or "全部物件"
+			if self.ObjectRadar then
+				startObjectRadar(self)
+			end
+		end
+	})
 
-    destroyRealisticEffect(
-        self,
-        "RealisticDepthOfField"
-    )
+	tab:CreateSlider({
+		Name = "偵測距離",
+		Range = { 25, 2000 },
+		Increment = 25,
+		CurrentValue = self.ObjectRadarDistance,
+		Suffix = "",
+		Flag = "DeveloperV5RadarDistance",
+		Callback = function(value)
+			self.ObjectRadarDistance = value
+		end
+	})
 
-    if self.RealisticAtmosphere then
-        pcall(function()
-            self.RealisticAtmosphere:Destroy()
-        end)
+	tab:CreateSlider({
+		Name = "最大標記數",
+		Range = { 10, 150 },
+		Increment = 10,
+		CurrentValue = self.ObjectRadarMax,
+		Suffix = "",
+		Flag = "DeveloperV5RadarMax",
+		Callback = function(value)
+			self.ObjectRadarMax = value
+		end
+	})
 
-        self.RealisticAtmosphere = nil
-    end
+	tab:CreateSlider({
+		Name = "掃描間隔",
+		Range = { 0.5, 5 },
+		Increment = 0.5,
+		CurrentValue = self.ObjectRadarRefresh,
+		Suffix = " 秒",
+		Flag = "DeveloperV5RadarRefresh",
+		Callback = function(value)
+			self.ObjectRadarRefresh = value
+			if self.ObjectRadar then
+				startObjectRadar(self)
+			end
+		end
+	})
 
-    if self.RealisticLightingBackup then
-        pcall(function()
-            Lighting.Brightness =
-                self.RealisticLightingBackup.Brightness
+	tab:CreateButton({
+		Name = "立即偵測",
+		Callback = function()
+			if self.ObjectRadar then
+				startObjectRadar(self)
+			end
+		end
+	})
 
-            Lighting.ExposureCompensation =
-                self.RealisticLightingBackup.ExposureCompensation
-
-            Lighting.ClockTime =
-                self.RealisticLightingBackup.ClockTime
-
-            Lighting.GlobalShadows =
-                self.RealisticLightingBackup.GlobalShadows
-
-            Lighting.Ambient =
-                self.RealisticLightingBackup.Ambient
-
-            Lighting.OutdoorAmbient =
-                self.RealisticLightingBackup.OutdoorAmbient
-
-            Lighting.ColorShift_Top =
-                self.RealisticLightingBackup.ColorShift_Top
-
-            Lighting.ColorShift_Bottom =
-                self.RealisticLightingBackup.ColorShift_Bottom
-
-            Lighting.EnvironmentDiffuseScale =
-                self.RealisticLightingBackup.EnvironmentDiffuseScale
-
-            Lighting.EnvironmentSpecularScale =
-                self.RealisticLightingBackup.EnvironmentSpecularScale
-
-            Lighting.ShadowSoftness =
-                self.RealisticLightingBackup.ShadowSoftness
-
-            Lighting.FogEnd =
-                self.RealisticLightingBackup.FogEnd
-
-            Lighting.PrioritizeLightingQuality =
-                self.RealisticLightingBackup.PrioritizeLightingQuality
-        end)
-    end
-
-    self.RealisticLightingBackup = nil
+	tab:CreateButton({
+		Name = "清除偵測標記",
+		Callback = function()
+			clearObjectRadar(self)
+		end
+	})
 end
 
-local function setRealisticLighting(
-    self,
-    enabled
-)
-    self.RealisticLighting =
-        enabled == true
+local function createRealisticLightingControl(self, tab)
+	tab:CreateSection("寫實光影")
 
-    if self.RealisticLighting then
-        if self.Fullbright then
-            self.Fullbright = false
-        end
-
-        if self.RemoveAtmosphere then
-            self.RemoveAtmosphere = false
-            stopAtmosphereWatcher(self)
-            restoreAtmosphere(self)
-        end
-
-        if self.RemovePostEffects then
-            self.RemovePostEffects = false
-            stopPostEffectWatcher(self)
-            restorePostEffects(self)
-        end
-
-        configureRealisticLighting(self)
-    else
-        restoreRealisticLighting(self)
-    end
-end
-
-local function createObjectRadarControls(
-    self,
-    tab
-)
-    tab:CreateSection("物件雷達")
-
-    tab:CreateToggle({
-        Name = "場景物件雷達",
-        CurrentValue = false,
-        Flag = "DeveloperV5ObjectRadar",
-        Callback = function(value)
-            setObjectRadar(self, value)
-        end,
-    })
-
-    tab:CreateDropdown({
-        Name = "偵測類型",
-        Options = {
-            "全部物件",
-            "模型",
-            "零件",
-            "NPC",
-            "工具",
-            "互動物件"
-        },
-        CurrentOption = {
-            "全部物件"
-        },
-        MultipleOptions = false,
-        Flag = "DeveloperV5ObjectRadarType",
-        Callback = function(options)
-            self.ObjectRadarMode =
-                options[1]
-                or "全部物件"
-
-            if self.ObjectRadar then
-                task.spawn(function()
-                    buildObjectRadar(self)
-                end)
-            end
-        end,
-    })
-
-    tab:CreateSlider({
-        Name = "偵測距離",
-        Range = {25, 2000},
-        Increment = 25,
-        CurrentValue =
-            self.ObjectRadarDistance,
-        Suffix = "",
-        Flag = "DeveloperV5RadarDistance",
-        Callback = function(value)
-            self.ObjectRadarDistance =
-                value
-        end,
-    })
-
-    tab:CreateSlider({
-        Name = "最大標記數",
-        Range = {10, 150},
-        Increment = 10,
-        CurrentValue =
-            self.ObjectRadarMax,
-        Suffix = "",
-        Flag = "DeveloperV5RadarMax",
-        Callback = function(value)
-            self.ObjectRadarMax =
-                value
-        end,
-    })
-
-    tab:CreateSlider({
-        Name = "掃描間隔",
-        Range = {0.5, 5},
-        Increment = 0.5,
-        CurrentValue =
-            self.ObjectRadarRefresh,
-        Suffix = " 秒",
-        Flag = "DeveloperV5RadarRefresh",
-        Callback = function(value)
-            self.ObjectRadarRefresh =
-                value
-
-            if self.ObjectRadar then
-                startObjectRadar(self)
-            end
-        end,
-    })
-
-    tab:CreateButton({
-        Name = "立即偵測",
-        Callback = function()
-            if self.ObjectRadar then
-                task.spawn(function()
-                    buildObjectRadar(self)
-                end)
-            end
-        end,
-    })
-
-    tab:CreateButton({
-        Name = "清除偵測標記",
-        Callback = function()
-            clearObjectRadar(self)
-        end,
-    })
-end
-
-local function createRealisticLightingControl(
-    self,
-    tab
-)
-    tab:CreateSection("寫實光影")
-
-    tab:CreateToggle({
-        Name = "寫實光影",
-        CurrentValue = false,
-        Flag = "DeveloperV5RealisticLighting",
-        Callback = function(value)
-            setRealisticLighting(
-                self,
-                value
-            )
-        end,
-    })
+	self.Toggles.RealisticLighting = tab:CreateToggle({
+		Name = "寫實光影",
+		CurrentValue = false,
+		Flag = "DeveloperV5RealisticLighting",
+		Callback = function(value)
+			if self.UpdatingToggle then
+				return
+			end
+			setRealisticLighting(self, value, true)
+		end
+	})
 end
 
 function Visuals:Init(context)
-    Player = context.Player
-    self.Shared =
-        context.Shared or {}
+	if self.Alive then
+		self:Cleanup()
+	end
 
-    self.Alive = true
+	Player = (context and context.Player) or Players.LocalPlayer
+	self.Shared = (context and context.Shared) or {}
+	self.Alive = true
+	self.UpdatingToggle = false
 
-    backupFOV(self)
-    backupZoom(self)
+	backupFOV(self)
+	backupZoom(self)
 
-    addConnection(
-        self,
-        Player.CharacterAdded:Connect(
-            function()
-                if self.FreeCam then
-                    stopFreeCam(
-                        self,
-                        true
-                    )
-                end
+	addConnection(self, Player.CharacterAdded:Connect(function()
+		if self.FreeCam then
+			stopFreeCam(self, true, true)
+		end
 
-                task.defer(function()
-                    if not self.Alive then
-                        return
-                    end
+		task.defer(function()
+			if not self.Alive then
+				return
+			end
 
-                    if self.ZoomUnlock then
-                        local camera =
-                            getCamera()
+			if self.ZoomUnlock then
+				local camera = getCamera()
+				local root = getRoot()
+				if camera and root then
+					self.ZoomDistance = math.clamp(
+						(camera.CFrame.Position - root.Position).Magnitude,
+						self.ZoomMinDistance,
+						self.ZoomMaxDistance
+					)
+				end
+				enforceZoomLimit(self)
+			end
 
-                        local root =
-                            getRoot()
+			if self.ObjectRadar then
+				startObjectRadar(self)
+			end
+		end)
+	end))
 
-                        if camera and root then
-                            self.ZoomDistance =
-                                math.clamp(
-                                    (
-                                        camera.CFrame.Position
-                                        - root.Position
-                                    ).Magnitude,
-                                    self.ZoomMinDistance,
-                                    self.ZoomMaxDistance
-                                )
-                        end
+	addConnection(self, UserInputService.InputBegan:Connect(function(input, processed)
+		if not self.Alive then
+			return
+		end
 
-                        enforceZoomLimit(
-                            self
-                        )
-                    end
+		if self.FreeCam and input.UserInputType == Enum.UserInputType.MouseButton2 then
+			if not isMouseOverGui() then
+				self.FreeCamRotating = true
+				setMouseRotate()
+			end
+			return
+		end
 
-                    if self.ObjectRadar then
-                        task.spawn(function()
-                            buildObjectRadar(
-                                self
-                            )
-                        end)
-                    end
-                end)
-            end
-        )
-    )
+		if processed then
+			return
+		end
 
-    addConnection(
-        self,
-        UserInputService.InputBegan:Connect(
-            function(input, processed)
-                if processed
-                    or not self.Alive
-                then
-                    return
-                end
+		if input.UserInputType == Enum.UserInputType.Keyboard then
+			Keys[input.KeyCode.Name] = true
+		end
+	end))
 
-                if self.FreeCam then
-                    return
-                end
+	addConnection(self, UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton2 then
+			if self.FreeCamRotating then
+				self.FreeCamRotating = false
+				setMouseNormal()
+			end
+			return
+		end
 
-                if input.UserInputType ==
-                    Enum.UserInputType.Keyboard
-                then
-                    Keys[input.KeyCode.Name] =
-                        true
-                end
-            end
-        )
-    )
+		if input.UserInputType == Enum.UserInputType.Keyboard then
+			Keys[input.KeyCode.Name] = false
+		end
+	end))
 
-    addConnection(
-        self,
-        UserInputService.InputEnded:Connect(
-            function(input)
-                if input.UserInputType ==
-                    Enum.UserInputType.Keyboard
-                then
-                    Keys[input.KeyCode.Name] =
-                        false
-                end
-            end
-        )
-    )
+	addConnection(self, UserInputService.WindowFocusReleased:Connect(function()
+		table.clear(Keys)
+		if self.FreeCamRotating then
+			self.FreeCamRotating = false
+			setMouseNormal()
+		end
+	end))
 
-    local tab =
-        context.Tab
+	addConnection(self, UserInputService.TextBoxFocused:Connect(function()
+		table.clear(Keys)
+		if self.FreeCamRotating then
+			self.FreeCamRotating = false
+			setMouseNormal()
+		end
+	end))
 
-    tab:CreateSection("光照")
+	local tab = context.Tab
 
-    tab:CreateToggle({
-        Name = "全亮",
-        CurrentValue = false,
-        Flag = "DeveloperV5Fullbright",
-        Callback = function(value)
-            setFullbright(
-                self,
-                value
-            )
-        end,
-    })
+	tab:CreateSection("光照")
 
-    tab:CreateToggle({
-        Name = "移除大氣效果",
-        CurrentValue = false,
-        Flag = "DeveloperV5RemoveAtmosphere",
-        Callback = function(value)
-            setRemoveAtmosphere(
-                self,
-                value
-            )
-        end,
-    })
+	self.Toggles.Fullbright = tab:CreateToggle({
+		Name = "全亮",
+		CurrentValue = false,
+		Flag = "DeveloperV5Fullbright",
+		Callback = function(value)
+			if self.UpdatingToggle then
+				return
+			end
+			setFullbright(self, value, true)
+		end
+	})
 
-    tab:CreateToggle({
-        Name = "停用後製效果",
-        CurrentValue = false,
-        Flag = "DeveloperV5PostEffects",
-        Callback = function(value)
-            setRemovePostEffects(
-                self,
-                value
-            )
-        end,
-    })
+	self.Toggles.RemoveAtmosphere = tab:CreateToggle({
+		Name = "移除大氣效果",
+		CurrentValue = false,
+		Flag = "DeveloperV5RemoveAtmosphere",
+		Callback = function(value)
+			if self.UpdatingToggle then
+				return
+			end
+			setRemoveAtmosphere(self, value, true)
+		end
+	})
 
-    createRealisticLightingControl(
-        self,
-        tab
-    )
+	self.Toggles.RemovePostEffects = tab:CreateToggle({
+		Name = "停用後製效果",
+		CurrentValue = false,
+		Flag = "DeveloperV5PostEffects",
+		Callback = function(value)
+			if self.UpdatingToggle then
+				return
+			end
+			setRemovePostEffects(self, value, true)
+		end
+	})
 
-    createObjectRadarControls(
-        self,
-        tab
-    )
+	createRealisticLightingControl(self, tab)
+	createObjectRadarControls(self, tab)
 
-    tab:CreateSection("鏡頭")
+	tab:CreateSection("鏡頭")
 
-    tab:CreateToggle({
-        Name = "解鎖視角縮放限制",
-        CurrentValue = false,
-        Flag = "DeveloperV5ZoomUnlock",
-        Callback = function(value)
-            setZoomUnlock(
-                self,
-                value
-            )
-        end,
-    })
+	self.Toggles.ZoomUnlock = tab:CreateToggle({
+		Name = "解鎖視角縮放限制",
+		CurrentValue = false,
+		Flag = "DeveloperV5ZoomUnlock",
+		Callback = function(value)
+			if self.UpdatingToggle then
+				return
+			end
+			setZoomUnlock(self, value, true)
+		end
+	})
 
-    tab:CreateSlider({
-        Name = "滾輪縮放幅度",
-        Range = {10, 300},
-        Increment = 10,
-        CurrentValue =
-            self.ZoomStep,
-        Suffix = " studs",
-        Flag = "DeveloperV5ZoomStep",
-        Callback = function(value)
-            self.ZoomStep =
-                value
-        end,
-    })
+	tab:CreateSlider({
+		Name = "滾輪縮放幅度",
+		Range = { 10, 300 },
+		Increment = 10,
+		CurrentValue = self.ZoomStep,
+		Suffix = " studs",
+		Flag = "DeveloperV5ZoomStep",
+		Callback = function(value)
+			self.ZoomStep = value
+		end
+	})
 
-    tab:CreateToggle({
-        Name = "自由鏡頭",
-        CurrentValue = false,
-        Flag = "DeveloperV5FreeCam",
-        Callback = function(value)
-            if value then
-                startFreeCam(self)
-            else
-                stopFreeCam(
-                    self,
-                    true
-                )
-            end
-        end,
-    })
+	self.Toggles.FreeCam = tab:CreateToggle({
+		Name = "自由鏡頭",
+		CurrentValue = false,
+		Flag = "DeveloperV5FreeCam",
+		Callback = function(value)
+			if self.UpdatingToggle then
+				return
+			end
+			if value then
+				startFreeCam(self, true)
+			else
+				stopFreeCam(self, true, false)
+			end
+		end
+	})
 
-    tab:CreateInput({
-        Name = "視野角度",
-        CurrentValue =
-            tostring(self.FOV),
-        PlaceholderText =
-            "輸入視野角度（40～120）",
-        RemoveTextAfterFocusLost = false,
-        Flag = "DeveloperV5FOV",
-        Callback = function(value)
-            local number =
-                tonumber(value)
+	tab:CreateInput({
+		Name = "視野角度",
+		CurrentValue = tostring(self.FOV),
+		PlaceholderText = "輸入視野角度（40～120）",
+		RemoveTextAfterFocusLost = false,
+		Flag = "DeveloperV5FOV",
+		Callback = function(value)
+			local number = tonumber(trim(value))
+			if not isFinite(number) then
+				return
+			end
 
-            if not number then
-                return
-            end
+			self.FOV = math.clamp(number, 40, 120)
+			local camera = getCamera()
+			if camera then
+				pcall(function()
+					camera.FieldOfView = self.FOV
+				end)
+			end
+		end
+	})
 
-            self.FOV =
-                math.clamp(
-                    number,
-                    40,
-                    120
-                )
+	tab:CreateInput({
+		Name = "最大縮放距離",
+		CurrentValue = tostring(self.ZoomMaxDistance),
+		PlaceholderText = "例如 10000",
+		RemoveTextAfterFocusLost = false,
+		Flag = "DeveloperV5ZoomMaxDistance",
+		Callback = function(value)
+			local number = tonumber(trim(value))
+			if not isFinite(number) then
+				return
+			end
 
-            local camera =
-                getCamera()
+			self.ZoomMaxDistance = math.clamp(number, 10, 100000)
+			if self.ZoomUnlock then
+				self.ZoomDistance = math.min(self.ZoomDistance, self.ZoomMaxDistance)
+				enforceZoomLimit(self)
+			end
+		end
+	})
 
-            if camera then
-                camera.FieldOfView =
-                    self.FOV
-            end
-        end,
-    })
+	tab:CreateButton({
+		Name = "重設鏡頭",
+		Callback = function()
+			stopFreeCam(self, true, true)
 
-    tab:CreateInput({
-        Name = "最大縮放距離",
-        CurrentValue =
-            tostring(
-                self.ZoomMaxDistance
-            ),
-        PlaceholderText =
-            "例如 10000",
-        RemoveTextAfterFocusLost = false,
-        Flag = "DeveloperV5ZoomMaxDistance",
-        Callback = function(value)
-            local number =
-                tonumber(value)
+			local camera = getCamera()
+			if camera then
+				pcall(function()
+					camera.FieldOfView = self.OriginalFOV or 70
+					camera.CameraType = Enum.CameraType.Custom
+					local humanoid = getHumanoid()
+					if humanoid then
+						camera.CameraSubject = humanoid
+					end
+				end)
+			end
 
-            if not number then
-                return
-            end
+			self.FOV = self.OriginalFOV or 70
 
-            self.ZoomMaxDistance =
-                math.clamp(
-                    number,
-                    10,
-                    100000
-                )
+			if self.ZoomUnlock then
+				local root = getRoot()
+				if camera and root then
+					self.ZoomDistance = math.clamp(
+						(camera.CFrame.Position - root.Position).Magnitude,
+						self.ZoomMinDistance,
+						self.ZoomMaxDistance
+					)
+				end
+				enforceZoomLimit(self)
+			end
 
-            if self.ZoomUnlock then
-                self.ZoomDistance =
-                    math.min(
-                        self.ZoomDistance,
-                        self.ZoomMaxDistance
-                    )
+			setMouseNormal()
+		end
+	})
 
-                enforceZoomLimit(
-                    self
-                )
-            end
-        end,
-    })
+	self.Shared.StopFreeCam = function()
+		stopFreeCam(self, true, true)
+	end
 
-    tab:CreateButton({
-        Name = "重設鏡頭",
-        Callback = function()
-            stopFreeCam(
-                self,
-                true
-            )
+	self.Shared.SetFreeCam = function(value)
+		if value then
+			startFreeCam(self, false)
+		else
+			stopFreeCam(self, true, true)
+		end
+	end
 
-            local camera =
-                getCamera()
+	self.Shared.SetZoomUnlock = function(value)
+		setZoomUnlock(self, value, false)
+	end
 
-            if camera then
-                camera.FieldOfView =
-                    self.OriginalFOV
-                    or 70
+	self.Shared.SetObjectRadar = function(value)
+		setObjectRadar(self, value, false)
+	end
 
-                camera.CameraType =
-                    Enum.CameraType.Custom
+	self.Shared.RefreshObjectRadar = function()
+		if self.ObjectRadar then
+			startObjectRadar(self)
+		end
+	end
 
-                local humanoid =
-                    getHumanoid()
-
-                if humanoid then
-                    camera.CameraSubject =
-                        humanoid
-                end
-            end
-
-            self.FOV =
-                self.OriginalFOV
-                or 70
-
-            if self.ZoomUnlock then
-                local root =
-                    getRoot()
-
-                if camera and root then
-                    self.ZoomDistance =
-                        math.clamp(
-                            (
-                                camera.CFrame.Position
-                                - root.Position
-                            ).Magnitude,
-                            self.ZoomMinDistance,
-                            self.ZoomMaxDistance
-                        )
-                end
-
-                enforceZoomLimit(
-                    self
-                )
-            end
-
-            setMouseNormal()
-        end,
-    })
-
-    self.Shared.StopFreeCam =
-        function()
-            stopFreeCam(
-                self,
-                true
-            )
-        end
-
-    self.Shared.SetFreeCam =
-        function(value)
-            if value then
-                startFreeCam(self)
-            else
-                stopFreeCam(
-                    self,
-                    true
-                )
-            end
-        end
-
-    self.Shared.SetZoomUnlock =
-        function(value)
-            setZoomUnlock(
-                self,
-                value
-            )
-        end
-
-    self.Shared.SetObjectRadar =
-        function(value)
-            setObjectRadar(
-                self,
-                value
-            )
-        end
-
-    self.Shared.RefreshObjectRadar =
-        function()
-            if self.ObjectRadar then
-                task.spawn(function()
-                    buildObjectRadar(
-                        self
-                    )
-                end)
-            end
-        end
-
-    self.Shared.SetRealisticLighting =
-        function(value)
-            setRealisticLighting(
-                self,
-                value
-            )
-        end
+	self.Shared.SetRealisticLighting = function(value)
+		setRealisticLighting(self, value, false)
+	end
 end
 
 function Visuals:Cleanup()
-    if not self.Alive then
-        return
-    end
+	if not self.Alive then
+		return
+	end
 
-    self.Alive = false
+	self.Alive = false
+	self.UpdatingToggle = false
 
-    stopFreeCam(
-        self,
-        true
-    )
+	stopFreeCam(self, true, false)
+	stopAtmosphereWatcher(self)
+	stopPostEffectWatcher(self)
+	stopZoomWatcher(self)
+	stopObjectRadar(self)
 
-    stopAtmosphereWatcher(self)
-    stopPostEffectWatcher(self)
-    stopZoomWatcher(self)
-    stopObjectRadar(self)
+	self.Fullbright = false
+	self.RealisticLighting = false
+	self.RemoveAtmosphere = false
+	self.RemovePostEffects = false
+	self.ZoomUnlock = false
 
-    setFullbright(
-        self,
-        false
-    )
+	clearRealisticEffects(self)
+	restoreAtmosphere(self)
+	restorePostEffects(self)
+	restoreOriginalLighting(self)
 
-    setRemoveAtmosphere(
-        self,
-        false
-    )
+	pcall(function()
+		if self.OriginalCameraMinZoomDistance ~= nil then
+			Player.CameraMinZoomDistance = self.OriginalCameraMinZoomDistance
+		end
+		if self.OriginalCameraMaxZoomDistance ~= nil then
+			Player.CameraMaxZoomDistance = self.OriginalCameraMaxZoomDistance
+		end
+		Player.CameraMode = self.OriginalCameraMode or Enum.CameraMode.Classic
+	end)
 
-    setRemovePostEffects(
-        self,
-        false
-    )
+	setMouseNormal()
 
-    self.RealisticLighting = false
-    restoreRealisticLighting(self)
+	local camera = getCamera()
+	if camera and self.OriginalFOV then
+		pcall(function()
+			camera.FieldOfView = self.OriginalFOV
+			camera.CameraType = Enum.CameraType.Custom
+			local humanoid = getHumanoid()
+			if humanoid then
+				camera.CameraSubject = humanoid
+			end
+		end)
+	end
 
-    pcall(function()
-        Player.CameraMinZoomDistance =
-            self.OriginalCameraMinZoomDistance
+	clearObjectRadar(self)
 
-        Player.CameraMaxZoomDistance =
-            self.OriginalCameraMaxZoomDistance
+	for i = #self.Connections, 1, -1 do
+		disconnect(self.Connections[i])
+		self.Connections[i] = nil
+	end
 
-        Player.CameraMode =
-            self.OriginalCameraMode
-            or Enum.CameraMode.Classic
-    end)
+	table.clear(Keys)
+	table.clear(self.AtmosphereBackup)
+	table.clear(self.PostEffectsBackup)
+	table.clear(self.ObjectRadarCache)
+	table.clear(self.Toggles)
 
-    setMouseNormal()
+	self.OriginalLighting = nil
+	self.OriginalFOV = nil
+	self.OriginalCameraMinZoomDistance = nil
+	self.OriginalCameraMaxZoomDistance = nil
+	self.OriginalCameraMode = nil
+	self.OriginalZoomDistance = nil
+	self.FreeCamBackup = nil
+	self.FreeCamPosition = nil
+	self.ZoomConnection = nil
+	self.ZoomPropertyConnection1 = nil
+	self.ZoomPropertyConnection2 = nil
+	self.ObjectRadarThread = nil
+	self.RealisticAtmosphere = nil
+	self.RealisticColorCorrection = nil
+	self.RealisticBloom = nil
+	self.RealisticSunRays = nil
+	self.RealisticDepthOfField = nil
+	self.FreeCamRotating = false
 
-    local camera =
-        getCamera()
-
-    if camera
-        and self.OriginalFOV
-    then
-        camera.FieldOfView =
-            self.OriginalFOV
-
-        camera.CameraType =
-            Enum.CameraType.Custom
-
-        local humanoid =
-            getHumanoid()
-
-        if humanoid then
-            camera.CameraSubject =
-                humanoid
-        end
-    end
-
-    clearObjectRadar(self)
-
-    pcall(function()
-        RunService:UnbindFromRenderStep(
-            "DeveloperV5ZoomRender"
-        )
-    end)
-
-    for i = #self.Connections, 1, -1 do
-        disconnect(
-            self.Connections[i]
-        )
-
-        self.Connections[i] = nil
-    end
-
-    table.clear(Keys)
-    table.clear(
-        self.AtmosphereBackup
-    )
-    table.clear(
-        self.PostEffectsBackup
-    )
-    table.clear(
-        self.ObjectRadarCache
-    )
-
-    self.OriginalLighting = nil
-    self.OriginalFOV = nil
-    self.OriginalCameraMinZoomDistance = nil
-    self.OriginalCameraMaxZoomDistance = nil
-    self.OriginalCameraMode = nil
-    self.OriginalZoomDistance = nil
-    self.FreeCamBackup = nil
-    self.FreeCamPosition = nil
-    self.ZoomConnection = nil
-    self.ZoomPropertyConnection1 = nil
-    self.ZoomPropertyConnection2 = nil
-    self.ZoomRenderConnection = nil
-    self.ObjectRadarConnection = nil
-    self.RealisticLightingBackup = nil
-    self.RealisticAtmosphere = nil
-    self.RealisticColorCorrection = nil
-    self.RealisticBloom = nil
-    self.RealisticSunRays = nil
-    self.RealisticDepthOfField = nil
-    self.FreeCamRotating = false
-
-    if self.Shared then
-        self.Shared.FreeCamActive = false
-        self.Shared.StopFreeCam = nil
-        self.Shared.SetFreeCam = nil
-        self.Shared.SetZoomUnlock = nil
-        self.Shared.SetObjectRadar = nil
-        self.Shared.RefreshObjectRadar = nil
-        self.Shared.SetRealisticLighting = nil
-    end
+	if self.Shared then
+		self.Shared.FreeCamActive = false
+		self.Shared.StopFreeCam = nil
+		self.Shared.SetFreeCam = nil
+		self.Shared.SetZoomUnlock = nil
+		self.Shared.SetObjectRadar = nil
+		self.Shared.RefreshObjectRadar = nil
+		self.Shared.SetRealisticLighting = nil
+	end
 end
 
 return Visuals
