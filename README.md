@@ -5,7 +5,7 @@ DeveloperTool V5 是一套模組化的全中文 Roblox 開發者與測試工具�
 ## 一行載入
 
 ```lua
-loadstring(game:HttpGet(""))()](https://raw.githubusercontent.com/pixelproto-x/god-mode-hub/refs/heads/main/loader.lua
+loadstring(game:HttpGet("https://raw.githubusercontent.com/pixelproto-x/god-mode-hub/refs/heads/main/loader.lua"))()
 ```
 
 ## 專案結構
